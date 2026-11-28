@@ -1701,6 +1701,36 @@ test('expenses page shows the selected month shop-account total', async () => {
   }
 });
 
+test('monthly exports include a standalone Compte boutique total without item details', async () => {
+  const category = await db.prepare("SELECT id FROM categories WHERE name = 'Compte boutique'").get();
+  await db.prepare("UPDATE categories SET type = 'ordinary' WHERE id = ?").run(category.id);
+  const expense = await db.prepare(`
+    INSERT INTO expenses (title, category_id, amount, expense_date, month_key)
+    VALUES ('Ravitaillement global test', ?, 24000, '2028-09-10', '2028-09')
+  `).run(category.id);
+  const server = await startServer();
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const financeResponse = await authedFetch(`${baseUrl}/finance/monthly-data?month=2028-09`);
+    const finance = await financeResponse.json();
+    assert.equal(finance.boutiqueExpenses, 24000);
+    assert.equal(finance.otherExpenses, 0);
+
+    const exportResponse = await authedFetch(`${baseUrl}/export/month/2028/9`);
+    const workbook = await loadExcelJsWorkbook(Buffer.from(await exportResponse.arrayBuffer()));
+    const sheet = workbook.getWorksheet('Septembre');
+    const boutiqueRow = findExcelColumnRow(sheet, 4, 'Compte boutique');
+    assert.ok(boutiqueRow);
+    assert.equal(sheet.getCell(boutiqueRow, 6).value, 24000);
+  } finally {
+    await db.prepare('DELETE FROM expenses WHERE id = ?').run(expense.lastInsertRowid);
+    await db.prepare("UPDATE categories SET type = 'boutique' WHERE id = ?").run(category.id);
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('monthly CSV filters remain available and expenses Excel uses the reference export workbook', async () => {
   const category = await db.prepare("SELECT id FROM categories WHERE name = 'Factures'").get();
   const titles = [

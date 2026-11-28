@@ -43,10 +43,13 @@ async function writeAudit(userId, entityType, entityId, action, beforeData, afte
 async function getMonthlyFinance(monthKey) {
   const expenses = await db.prepare(`
     SELECT COALESCE(NULLIF(e.month_key, ''), to_char(e.expense_date, 'YYYY-MM')) AS month,
-      SUM(CASE WHEN c.type = 'boutique' THEN e.amount ELSE 0 END) AS boutique,
-      SUM(CASE WHEN c.type <> 'boutique' AND e.funding_source <> 'protected_savings'
+      SUM(CASE WHEN c.type = 'boutique' OR LOWER(BTRIM(c.name)) = 'compte boutique'
+        THEN e.amount ELSE 0 END) AS boutique,
+      SUM(CASE WHEN c.type <> 'boutique' AND LOWER(BTRIM(c.name)) <> 'compte boutique'
+        AND e.funding_source <> 'protected_savings'
         THEN e.amount ELSE 0 END) AS other,
-      SUM(CASE WHEN c.type <> 'boutique' AND e.funding_source = 'protected_savings'
+      SUM(CASE WHEN c.type <> 'boutique' AND LOWER(BTRIM(c.name)) <> 'compte boutique'
+        AND e.funding_source = 'protected_savings'
         THEN e.amount ELSE 0 END) AS protected_savings
     FROM expenses e JOIN categories c ON c.id = e.category_id
     WHERE COALESCE(NULLIF(e.month_key, ''), to_char(e.expense_date, 'YYYY-MM')) >= '2026-01'
