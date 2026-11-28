@@ -15,6 +15,17 @@ const isPrimaryRevenueSource = (value) => ['pape', 'pension pere'].includes(norm
 const isRentRevenueSource = (value) => /loyer|location|locataire/i.test(normalizeSource(value));
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 const validMonth = (value) => MONTH_PATTERN.test(String(value || ''));
+const shiftMonth = (monthKey, amount) => {
+  const [year, month] = monthKey.split('-').map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1 + amount, 1));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+const formatMonthLabel = (monthKey) => {
+  const [year, month] = monthKey.split('-').map(Number);
+  const name = new Intl.DateTimeFormat('fr-FR', { month: 'long', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(year, month - 1, 1)));
+  return `${name[0].toLocaleUpperCase('fr-FR')}${name.slice(1)} ${year}`;
+};
 const validDate = (value) => {
   const date = String(value || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
@@ -317,10 +328,17 @@ async function getUnitFloor(unitId) {
 }
 
 router.get('/rents', async (req, res) => {
-  const monthKey = validMonth(req.query.month) ? req.query.month : currentMonth();
+  const collectionMonthKey = validMonth(req.query.month) ? req.query.month : currentMonth();
+  const obligationMonthKey = validMonth(req.query.obligation_month)
+    ? req.query.obligation_month
+    : shiftMonth(collectionMonthKey, -1);
   const obligationRows = await db.prepare(`
     SELECT o.id, o.month_key, o.expected_amount, t.first_name, t.last_name,
-      u.floor, u.label AS unit_label, COALESCE(SUM(p.amount), 0) AS amount_paid
+      u.floor, u.label AS unit_label, COALESCE(SUM(p.amount), 0) AS amount_paid,
+      COALESCE(SUM(CASE
+        WHEN COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
+        THEN p.amount ELSE 0 END
+      ), 0) AS amount_received
     FROM rent_obligations o
     JOIN tenants t ON t.id = o.tenant_id
     JOIN units u ON u.id = t.unit_id
@@ -328,28 +346,36 @@ router.get('/rents', async (req, res) => {
     WHERE o.month_key = ?
     GROUP BY o.id, t.first_name, t.last_name, u.floor, u.label
     ORDER BY u.floor, u.label, t.last_name, t.first_name
-  `).all(monthKey);
+  `).all(collectionMonthKey, obligationMonthKey);
   const obligations = obligationRows.map((row) => ({
     ...row,
     status: getRentPaymentStatus(row.expected_amount, row.amount_paid),
   }));
   const paymentDetails = await db.prepare(`
-    SELECT p.id, p.amount, p.payment_date, p.payment_method, p.comment, o.month_key,
+    SELECT p.id, p.amount, p.payment_date, p.payment_method, p.comment,
+      o.month_key AS "obligationMonthKey",
+      COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key)
+        AS "receivedMonthKey",
       o.expected_amount, t.first_name, t.last_name, u.floor, u.label AS unit_label
     FROM rent_payments p
     JOIN rent_obligations o ON o.id = p.obligation_id
     JOIN tenants t ON t.id = o.tenant_id
     JOIN units u ON u.id = t.unit_id
     WHERE o.month_key = ?
+      AND COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
     ORDER BY p.payment_date DESC, p.id DESC
-  `).all(monthKey);
+  `).all(obligationMonthKey, collectionMonthKey);
   const totals = obligations.reduce((result, row) => {
     result.expected += Number(row.expected_amount);
-    result.received += Number(row.amount_paid);
+    result.received += Number(row.amount_received);
+    result.remaining += Math.max(0, Number(row.expected_amount) - Number(row.amount_paid));
     return result;
-  }, { expected: 0, received: 0 });
+  }, { expected: 0, received: 0, remaining: 0 });
   res.render('rents', {
-    monthKey,
+    collectionMonthKey,
+    collectionMonthLabel: formatMonthLabel(collectionMonthKey),
+    obligationMonthKey,
+    obligationMonthLabel: formatMonthLabel(obligationMonthKey),
     obligations,
     paymentDetails,
     totals,
@@ -361,7 +387,10 @@ router.get('/rents', async (req, res) => {
 
 router.post('/rents/generate', async (req, res) => {
   const monthKey = String(req.body.month_key || '');
-  if (!validMonth(monthKey)) return res.status(400).send('Mois invalide.');
+  const collectionMonthKey = String(req.body.collection_month_key || monthKey);
+  if (!validMonth(monthKey) || !validMonth(collectionMonthKey)) {
+    return res.status(400).send('Mois invalide.');
+  }
   const generated = await db.transaction(async () => {
     const result = await db.prepare(`
       INSERT INTO rent_obligations (tenant_id, month_key, expected_amount)
@@ -373,10 +402,12 @@ router.post('/rents/generate', async (req, res) => {
     await writeAudit(req.user.id, 'rent_obligations', monthKey, 'generate', null, { inserted: result.changes });
     return result.changes;
   });
-  res.redirect(`/rents?month=${encodeURIComponent(monthKey)}&generated=${generated}`);
+  res.redirect(`/rents?month=${encodeURIComponent(collectionMonthKey)}&generated=${generated}`);
 });
 
-async function markRentObligationsPaid(userId, monthKey, paymentDate, obligationIds, action) {
+async function markRentObligationsPaid(
+  userId, monthKey, collectionMonthKey, paymentDate, obligationIds, action,
+) {
   const placeholders = obligationIds?.map(() => '?').join(', ');
   const idClause = obligationIds ? ` AND id IN (${placeholders})` : '';
   const obligationIdClause = obligationIds ? ` AND o.id IN (${placeholders})` : '';
@@ -406,7 +437,7 @@ async function markRentObligationsPaid(userId, monthKey, paymentDate, obligation
         obligation.id,
         remaining,
         paymentDate,
-        paymentDate ? paymentDate.slice(0, 7) : monthKey,
+        paymentDate ? paymentDate.slice(0, 7) : collectionMonthKey,
         userId,
       );
       count += 1;
@@ -417,6 +448,7 @@ async function markRentObligationsPaid(userId, monthKey, paymentDate, obligation
         count,
         totalAmount,
         paymentDate,
+        collectionMonthKey,
         obligationIds,
       });
     }
@@ -426,28 +458,34 @@ async function markRentObligationsPaid(userId, monthKey, paymentDate, obligation
 
 router.post('/rents/mark-all-paid', async (req, res) => {
   const monthKey = String(req.body.month_key || '');
+  const collectionMonthKey = String(req.body.collection_month_key || monthKey);
   const paymentDateInput = String(req.body.payment_date || '').trim();
   const paymentDate = paymentDateInput || null;
-  if (!validMonth(monthKey) || (paymentDate && !validDate(paymentDate))) {
+  if (!validMonth(monthKey) || !validMonth(collectionMonthKey) || (paymentDate && (
+    !validDate(paymentDate) || paymentDate.slice(0, 7) !== collectionMonthKey
+  ))) {
     return res.status(400).send('Vérifiez le mois et la date facultative du paiement.');
   }
 
   const result = await markRentObligationsPaid(
-    req.user.id, monthKey, paymentDate, null, 'mark_all_paid',
+    req.user.id, monthKey, collectionMonthKey, paymentDate, null, 'mark_all_paid',
   );
-  res.redirect(`/rents?month=${encodeURIComponent(monthKey)}&marked=${result.count}`);
+  res.redirect(`/rents?month=${encodeURIComponent(collectionMonthKey)}&marked=${result.count}`);
 });
 
 router.post('/rents/mark-selected-paid', async (req, res) => {
   const monthKey = String(req.body.month_key || '');
+  const collectionMonthKey = String(req.body.collection_month_key || monthKey);
   const paymentDateInput = String(req.body.payment_date || '').trim();
   const paymentDate = paymentDateInput || null;
   const submittedIds = Array.isArray(req.body.obligation_ids)
     ? req.body.obligation_ids
     : [req.body.obligation_ids];
-  if (!validMonth(monthKey) || !submittedIds.length
+  if (!validMonth(monthKey) || !validMonth(collectionMonthKey) || !submittedIds.length
     || submittedIds.some((value) => !/^\d+$/.test(String(value || '')))
-    || (paymentDate && !validDate(paymentDate))) {
+    || (paymentDate && (
+      !validDate(paymentDate) || paymentDate.slice(0, 7) !== collectionMonthKey
+    ))) {
     return res.status(400).send('Vérifiez le mois, les loyers sélectionnés et la date facultative du paiement.');
   }
   const obligationIds = [...new Set(submittedIds.map(Number))];
@@ -456,19 +494,24 @@ router.post('/rents/mark-selected-paid', async (req, res) => {
   }
 
   const result = await markRentObligationsPaid(
-    req.user.id, monthKey, paymentDate, obligationIds, 'mark_selected_paid',
+    req.user.id, monthKey, collectionMonthKey, paymentDate, obligationIds, 'mark_selected_paid',
   );
-  if (!result) return res.status(400).send('Un loyer sélectionné ne correspond pas au mois affiché.');
-  res.redirect(`/rents?month=${encodeURIComponent(monthKey)}&marked=${result.count}`);
+  if (!result) return res.status(400).send('Un loyer sélectionné ne correspond pas au mois dû affiché.');
+  res.redirect(`/rents?month=${encodeURIComponent(collectionMonthKey)}&marked=${result.count}`);
 });
 
 router.post('/rents/:id/payments', async (req, res) => {
   const obligationId = Number(req.params.id);
   const amount = amountValue(req.body.amount);
+  const collectionMonthKey = String(req.body.collection_month_key || '');
   const paymentDateInput = String(req.body.payment_date || '').trim();
   const paymentDate = paymentDateInput || null;
   if (!Number.isSafeInteger(obligationId) || amount === null || amount <= 0
-    || (paymentDate && !validDate(paymentDate))) {
+    || (collectionMonthKey && !validMonth(collectionMonthKey))
+    || (paymentDate && (
+      !validDate(paymentDate)
+      || (collectionMonthKey && paymentDate.slice(0, 7) !== collectionMonthKey)
+    ))) {
     return res.status(400).send('Vérifiez le montant et la date facultative du paiement.');
   }
   const obligation = await db.transaction(async () => {
@@ -487,7 +530,7 @@ router.post('/rents/:id/payments', async (req, res) => {
       obligationId,
       amount,
       paymentDate,
-      paymentDate ? paymentDate.slice(0, 7) : row.month_key,
+      paymentDate ? paymentDate.slice(0, 7) : (collectionMonthKey || row.month_key),
       req.body.payment_method || null,
       req.body.comment || null,
       req.user.id,
@@ -500,7 +543,7 @@ router.post('/rents/:id/payments', async (req, res) => {
   });
   if (!obligation) return res.status(404).send('Obligation de loyer introuvable.');
   if (obligation.error) return res.status(400).send(obligation.error);
-  res.redirect(`/rents?month=${obligation.month_key}`);
+  res.redirect(`/rents?month=${encodeURIComponent(collectionMonthKey || obligation.month_key)}`);
 });
 
 router.post('/rents/payments/:id/delete', async (req, res) => {

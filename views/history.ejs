@@ -66,7 +66,7 @@
                 : item.type === 'income'
                   ? `/income?month=${encodeURIComponent(item.source_month)}&open=income-details-${item.id}`
                   : item.type === 'rent'
-                    ? `/rents?month=${encodeURIComponent(item.source_month)}&open=rent-payment-details-${item.id}`
+                    ? `/rents?month=${encodeURIComponent(item.month)}&obligation_month=${encodeURIComponent(item.source_month)}&open=rent-payment-details-${item.id}`
                     : `/savings?open=savings-details-${item.source_id}`; %>
             <tr data-row-href="<%= rowHref %>" tabindex="0" aria-label="Ouvrir <%= item.title %>">
               <td class="expense-select-cell"><% if (item.type === 'expense' && item.funding_source !== 'protected_savings') { %><input type="checkbox" name="expense_ids" value="<%= item.id %>" form="expense-bulk-form" aria-label="Sélectionner <%= item.title %>" data-expense-select /><% } %></td>

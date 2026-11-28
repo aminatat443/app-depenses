@@ -1280,6 +1280,9 @@ function fillMonthlySheet(sheet, data, styleSource, { includeCarryover }) {
 
   sheet.getCell(1, 1).value = `Loyers et paiements du mois ${withDe(data.previousMonthLabel)}`;
   const expenseHeadingRow = 20 + rowShift;
+  for (let rowNumber = expenseHeadingRow; rowNumber <= expenseTotalRow; rowNumber += 1) {
+    sheet.getRow(rowNumber).hidden = false;
+  }
   const expenseTitle = sheet.getCell(expenseHeadingRow, 4);
   expenseTitle.value = `DÉPENSES DU MOIS ${withDe(data.monthLabel).toUpperCase()}`;
   for (let columnNumber = 4; columnNumber <= expenseEndColumn; columnNumber += 1) {

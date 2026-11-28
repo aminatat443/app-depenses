@@ -1213,7 +1213,7 @@ app.get('/history', async (req, res) => {
       } else if (item.type === 'income') {
         href = `/income?month=${encodeURIComponent(item.source_month)}&open=income-details-${item.id}`;
       } else if (item.type === 'rent') {
-        href = `/rents?month=${encodeURIComponent(item.source_month)}&open=rent-payment-details-${item.id}`;
+        href = `/rents?month=${encodeURIComponent(item.month)}&obligation_month=${encodeURIComponent(item.source_month)}&open=rent-payment-details-${item.id}`;
       } else {
         href = `/savings?open=savings-details-${item.source_id}`;
       }

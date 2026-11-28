@@ -771,7 +771,7 @@ test('monthly revenues, exceptional income, rent and protected savings stay sepa
     assert.match(historyHtml, /Loyer encaissé/);
     assert.match(historyHtml, /Recette/);
     assert.match(historyHtml, /Épargne/);
-    assert.match(historyHtml, /data-row-href="\/rents\?month=2026-11&amp;open=rent-payment-details-\d+"/);
+    assert.match(historyHtml, /data-row-href="\/rents\?month=2026-11&amp;obligation_month=2026-11&amp;open=rent-payment-details-\d+"/);
     assert.match(historyHtml, /data-row-href="\/income\?month=2026-11&amp;open=income-details-\d+"/);
     assert.match(historyHtml, /data-row-href="\/savings\?open=savings-details-\d+"/);
   } finally {
@@ -809,9 +809,14 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
     `).get();
     assert.ok(obligation);
 
-    const partialPayment = await postForm(`/rents/${obligation.id}/payments`, { amount: '25000' });
+    const partialPayment = await postForm(`/rents/${obligation.id}/payments`, {
+      amount: '25000',
+      collection_month_key: '2027-02',
+    });
     assert.equal(partialPayment.status, 200);
-    const rentsPage = await (await authedFetch(`${baseUrl}/rents?month=2027-01`)).text();
+    const rentsPage = await (await authedFetch(`${baseUrl}/rents?month=2027-02`)).text();
+    assert.match(rentsPage, /Loyers encaissés en Février 2027/);
+    assert.match(rentsPage, /Loyers dus en Janvier 2027/);
     assert.match(rentsPage, /Marquer tous les loyers comme payés/);
     assert.match(rentsPage, /Date du paiement \(facultative\)/);
     assert.match(rentsPage, /name="payment_date"[^>]*\/>/);
@@ -828,8 +833,14 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
       WHERE expected_amount > amount_paid
     `).get('2027-01');
     const markAllResponses = await Promise.all([
-      postForm('/rents/mark-all-paid', { month_key: '2027-01' }),
-      postForm('/rents/mark-all-paid', { month_key: '2027-01' }),
+      postForm('/rents/mark-all-paid', {
+        month_key: '2027-01',
+        collection_month_key: '2027-02',
+      }),
+      postForm('/rents/mark-all-paid', {
+        month_key: '2027-01',
+        collection_month_key: '2027-02',
+      }),
     ]);
     assert.ok(markAllResponses.every((response) => response.status === 200));
     const markAllHtml = await Promise.all(markAllResponses.map((response) => response.text()));
@@ -844,7 +855,7 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
     `).all(obligation.id);
     assert.deepEqual(payments.map((payment) => Number(payment.amount)), [25000, 75000]);
     assert.ok(payments.every((payment) => payment.payment_date === null));
-    assert.ok(payments.every((payment) => payment.received_month_key === '2027-01'));
+    assert.ok(payments.every((payment) => payment.received_month_key === '2027-02'));
 
     for (const index of [1, 2]) {
       const unitLabel = `BULK-SELECT-${index}`;
@@ -868,7 +879,7 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
       ORDER BY t.first_name
     `).all();
     assert.equal(selectedObligations.length, 2);
-    const selectedPage = await (await authedFetch(`${baseUrl}/rents?month=2027-03`)).text();
+    const selectedPage = await (await authedFetch(`${baseUrl}/rents?month=2027-04`)).text();
     assert.match(selectedPage, /data-rent-select-all/);
     assert.match(selectedPage, /data-rent-selected-trigger disabled/);
     assert.match(selectedPage, /id="rent-mark-selected-paid"/);
@@ -876,7 +887,10 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
     assert.match(selectedForm, /type="date" name="payment_date"/);
     assert.doesNotMatch(selectedForm, /name="payment_date"[^>]*required/);
 
-    const selectedBody = new URLSearchParams({ month_key: '2027-03' });
+    const selectedBody = new URLSearchParams({
+      month_key: '2027-03',
+      collection_month_key: '2027-04',
+    });
     selectedObligations.forEach((row) => selectedBody.append('obligation_ids', String(row.id)));
     const selectedResponse = await authedFetch(`${baseUrl}/rents/mark-selected-paid`, {
       method: 'POST',
@@ -896,7 +910,7 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
       selectedObligations.map((row) => Number(row.expected_amount)),
     );
     assert.ok(selectedPayments.every((payment) => payment.payment_date === null));
-    assert.ok(selectedPayments.every((payment) => payment.received_month_key === '2027-03'));
+    assert.ok(selectedPayments.every((payment) => payment.received_month_key === '2027-04'));
     const unselectedObligation = await db.prepare(`
       SELECT o.id FROM rent_obligations o
       JOIN tenants t ON t.id = o.tenant_id
@@ -906,18 +920,19 @@ test('rent payments can omit dates and mark all remaining obligations paid', asy
     `).get();
     assert.ok(unselectedObligation);
 
-    const incomePage = await (await authedFetch(`${baseUrl}/income?month=2027-03`)).text();
+    const incomePage = await (await authedFetch(`${baseUrl}/income?month=2027-04`)).text();
     assert.match(incomePage, /2 paiements reçus ce mois/);
     assert.match(incomePage, /data-modal-confirm="\/rents\/payments\/\d+\/delete"/);
-    const historyPage = await (await authedFetch(`${baseUrl}/history?type=rent&month=2027-03`)).text();
+    const historyPage = await (await authedFetch(`${baseUrl}/history?type=rent&month=2027-04`)).text();
     assert.match(historyPage, /data-modal-confirm="\/rents\/payments\/\d+\/delete"/);
+    assert.match(historyPage, /obligation_month=2027-03/);
 
     const paymentToDelete = await db.prepare(`
       SELECT id FROM rent_payments WHERE obligation_id = ? ORDER BY id LIMIT 1
     `).get(selectedObligations[0].id);
     assert.ok(paymentToDelete);
     const deleteResponse = await postForm(`/rents/payments/${paymentToDelete.id}/delete`, {
-      return_to: '/income?month=2027-03',
+      return_to: '/income?month=2027-04',
     });
     assert.equal(deleteResponse.status, 200);
     assert.match(await deleteResponse.text(), /1 paiement reçu ce mois/);
@@ -1018,7 +1033,10 @@ test('rent Excel statuses match each month obligation and the rents page', async
       }
     }
 
-    const rentsHtml = await (await authedFetch(`${baseUrl}/rents?month=2027-06`)).text();
+    const rentsHtml = await (await authedFetch(`${baseUrl}/rents?month=2027-07`)).text();
+    assert.match(rentsHtml, /Loyers encaissés en Juillet 2027/);
+    assert.match(rentsHtml, /Loyers dus en Juin 2027/);
+    assert.match(rentsHtml, /290[ \u00a0\u202f]000/);
     const visibleRows = [...rentsHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((match) => match[1]);
     for (const renter of cases) {
       const fullName = `${renter.firstName} ${renter.lastName}`;

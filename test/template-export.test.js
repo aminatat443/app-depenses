@@ -525,6 +525,28 @@ test('September and October show the boutique total even when item rows have no 
   }
 });
 
+test('September and October keep the boutique total visible when it lands on a hidden template row', async () => {
+  for (const monthKey of ['2026-09', '2026-10']) {
+    const output = await buildReferenceWorkbook([monthData({
+      monthKey,
+      categories: [],
+      expenses: [
+        { title: 'Dépenses alimentaires', amount: 180_000, category: 'Alimentation' },
+        { title: 'pain', amount: 16_500, category: 'Alimentation' },
+      ],
+      boutiqueTotal: 75_000,
+      totalExpenses: 271_500,
+    })]);
+    const workbook = await workbookFromBuffer(await output.xlsx.writeBuffer());
+    const sheet = workbook.getWorksheet(MONTH_NAMES[Number(monthKey.slice(5, 7)) - 1]);
+    const boutiqueRow = findCellRow(sheet, 4, 'Compte boutique');
+
+    assert.equal(boutiqueRow, 24);
+    assert.equal(sheet.getCell(boutiqueRow, 6).value, 75_000);
+    assert.equal(sheet.getRow(boutiqueRow).hidden, false);
+  }
+});
+
 test('September and November export an undetailed boutique purchase as one account total', async () => {
   for (const monthKey of ['2026-09', '2026-11']) {
     const output = await buildReferenceWorkbook([monthData({
