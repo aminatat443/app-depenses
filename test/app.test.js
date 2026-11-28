@@ -665,7 +665,7 @@ test('monthly revenues, exceptional income, rent and protected savings stay sepa
     assert.equal(exportedMonth.Sheets.Novembre.B21.f, 'B15+B17+SUM(B18:B19)');
     assert.equal(exportedMonth.Sheets.Novembre.E13.v, "Paiements reçus pour les loyers d'Octobre");
     assert.equal(exportedMonth.Sheets.Novembre.A18.v, 'Prime exceptionnelle');
-    assert.equal(exportedMonth.Sheets.Novembre.A19.v, 'Loyers encaissés en Novembre');
+    assert.equal(exportedMonth.Sheets.Novembre.A19.v, 'Loyers de Novembre encaissés en Novembre');
     assert.equal(exportedMonth.Sheets.Novembre.B19.v, 100000);
     assert.equal(exportedMonth.Sheets.Novembre.F13.v, 0);
     assert.equal(exportedMonth.Sheets.Novembre.B21.v, 660000);
@@ -1040,7 +1040,7 @@ test('rent Excel statuses match each month obligation and the rents page', async
       let currentRentIncomeRow = 1;
       while (
         currentRentIncomeRow <= sheet.rowCount
-        && sheet.getCell(currentRentIncomeRow, 1).value !== 'Loyers encaissés en Juillet'
+        && sheet.getCell(currentRentIncomeRow, 1).value !== 'Loyers de Juin encaissés en Juillet'
       ) currentRentIncomeRow += 1;
       let totalIncomeRow = 1;
       while (totalIncomeRow <= sheet.rowCount && sheet.getCell(totalIncomeRow, 1).value !== 'Total') {

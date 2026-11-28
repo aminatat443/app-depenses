@@ -2313,11 +2313,11 @@ async function getReferenceMonthData(year, month) {
       ORDER BY p.id
     `).all(previousMonthKey),
     db.prepare(`
-      SELECT p.amount
+      SELECT p.amount, o.month_key AS "obligationMonthKey"
       FROM rent_payments p
       JOIN rent_obligations o ON o.id = p.obligation_id
       WHERE COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
-      ORDER BY p.id
+      ORDER BY o.month_key, p.id
     `).all(monthKey),
     db.prepare(`
       SELECT e.id, e.category_id, e.expense_date, e.title, e.amount, e.funding_source,
@@ -2417,10 +2417,22 @@ async function getReferenceMonthData(year, month) {
     throw new Error(`Les totaux de ${monthKey} ne correspondent pas aux opérations de la base.`);
   }
   const exportOtherIncomes = [...otherIncomes];
-  if (cashRentReceived > 0) {
+  const cashRentByObligationMonth = new Map();
+  for (const payment of cashRentPayments) {
+    cashRentByObligationMonth.set(
+      payment.obligationMonthKey,
+      (cashRentByObligationMonth.get(payment.obligationMonthKey) || 0) + Number(payment.amount),
+    );
+  }
+  for (const [obligationMonthKey, amount] of cashRentByObligationMonth) {
+    const [rentYear, rentMonth] = obligationMonthKey.split('-').map(Number);
+    const rentMonthLabel = `${MONTH_NAMES[rentMonth - 1]}${rentYear === year ? '' : ` ${rentYear}`}`;
+    const rentPeriodLabel = /^[aeiouyàâäéèêëîïôöùûü]/i.test(rentMonthLabel)
+      ? `d'${rentMonthLabel}`
+      : `de ${rentMonthLabel}`;
     exportOtherIncomes.push({
-      source: `Loyers encaissés en ${monthLabel}`,
-      amount: cashRentReceived,
+      source: `Loyers ${rentPeriodLabel} encaissés en ${monthLabel}`,
+      amount,
     });
   }
 
