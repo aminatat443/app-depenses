@@ -779,16 +779,19 @@ function fillMonthlySheet(sheet, data, styleSource, { includeCarryover }) {
   const sourceExpenses = [...data.expenses];
   const isBoutiqueExpense = (expense) => {
     const category = String(expense.category || expense.categoryName || '').trim();
+    const title = normalize(expense.title);
     return ['boutique', 'grocery'].includes(expense.sourceType)
       || (expense.categoryId != null && boutiqueCategoryIds.has(Number(expense.categoryId)))
       || normalize(category) === 'compte boutique'
-      || normalize(resolvePriorityCategory(category)) === 'compte boutique';
+      || normalize(resolvePriorityCategory(category)) === 'compte boutique'
+      || title.includes('compte boutique')
+      || /^ravitaillement(s)?(?: alimentaire(s)?)?$/.test(title);
   };
   const boutiqueExpenses = sourceExpenses.filter(isBoutiqueExpense);
   const displayedExpenses = sourceExpenses.filter((expense) => !isBoutiqueExpense(expense));
-  const boutiqueTotal = data.boutiqueTotal == null
-    ? boutiqueExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
-    : Number(data.boutiqueTotal);
+  const detailedBoutiqueTotal = boutiqueExpenses
+    .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+  const boutiqueTotal = Math.max(Number(data.boutiqueTotal || 0), detailedBoutiqueTotal);
   if (boutiqueExpenses.length || boutiqueTotal > 0) {
     displayedExpenses.push({
       category: 'Compte boutique',
@@ -946,7 +949,7 @@ function fillMonthlySheet(sheet, data, styleSource, { includeCarryover }) {
   }
 
   const paymentTotalRow = 13 + tenantInsertions;
-  sheet.getCell(paymentTotalRow, 5).value = 'Total des paiements reçus';
+  sheet.getCell(paymentTotalRow, 5).value = `Paiements reçus pour les loyers ${withDe(data.previousMonthLabel)}`;
   const cashFormula = data.rentPayments.length
     ? `SUM(${data.rentPayments.map((payment) => Number(payment.amount)).join(',')})`
     : '0';
@@ -991,7 +994,7 @@ function fillMonthlySheet(sheet, data, styleSource, { includeCarryover }) {
   const extraIncomeFormula = extraIncomeSources.length
     ? `+SUM(B${18 + tenantInsertions}:B${17 + tenantInsertions + extraIncomeSources.length})`
     : '';
-  const totalFormula = `B${pensionRow}+B${papeRow}+F${paymentTotalRow}${extraIncomeFormula}`;
+  const totalFormula = `B${pensionRow}+B${papeRow}${extraIncomeFormula}`;
   setFormula(sheet.getCell(totalIncomeRow, 2), totalFormula, data.incomeTotal);
   sheet.getCell(totalIncomeRow, 2).numFmt = CURRENCY_FORMAT;
   const openingBalanceForDisplay = includeCarryover
@@ -1275,7 +1278,7 @@ function fillMonthlySheet(sheet, data, styleSource, { includeCarryover }) {
     [totalIncomeRow, remainingRow, ...(includeCarryover ? [resourcesRow] : []), savingsRow],
   );
 
-  sheet.getCell(1, 1).value = `Loyers du mois ${withDe(data.previousMonthLabel)}`;
+  sheet.getCell(1, 1).value = `Loyers et paiements du mois ${withDe(data.previousMonthLabel)}`;
   const expenseHeadingRow = 20 + rowShift;
   const expenseTitle = sheet.getCell(expenseHeadingRow, 4);
   expenseTitle.value = `DÉPENSES DU MOIS ${withDe(data.monthLabel).toUpperCase()}`;

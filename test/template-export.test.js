@@ -67,7 +67,7 @@ test('reference exports preserve the template layout and hide excluded resources
   const sheet = generated.getWorksheet('Janvier');
 
   assert.deepEqual(generated.worksheets.map((worksheet) => worksheet.name), ['Janvier']);
-  assert.equal(sheet.getCell('A1').value, 'Loyers du mois de Décembre 2025');
+  assert.equal(sheet.getCell('A1').value, 'Loyers et paiements du mois de Décembre 2025');
   assert.equal(sheet.getCell('D20').value, 'DÉPENSES DU MOIS DE JANVIER');
   assert.equal(sheet.getCell('D21').value, 'Désignation');
   assert.equal(sheet.getCell('E21').value, 'Montant');
@@ -237,6 +237,7 @@ test('monthly revenues use the original cells and exclude protected savings from
     pape: 350_000,
     rentPayments: [{ amount: 150_000 }, { amount: 50_000 }],
     rentReceived: 200_000,
+    otherIncomes: [{ source: 'Loyers encaissés en Février', amount: 200_000 }],
     incomeTotal: 730_000,
     openingBalance: 10_000,
     resourcesAvailable: 740_000,
@@ -254,14 +255,16 @@ test('monthly revenues use the original cells and exclude protected savings from
   assert.equal(sheet.getCell('A15').alignment.vertical, 'middle');
   assert.equal(sheet.getCell('B15').alignment.vertical, 'middle');
   assert.equal(sheet.getCell('A17').value, 'Pape');
-  assert.equal(sheet.getCell('E13').value, 'Total des paiements reçus');
+  assert.equal(sheet.getCell('E13').value, 'Paiements reçus pour les loyers de Janvier');
   assert.equal(sheet.getCell('F13').value.result, 200_000);
+  assert.equal(sheet.getCell('A18').value, 'Loyers encaissés en Février');
+  assert.equal(sheet.getCell('B18').value, 200_000);
   assert.equal(sheet.getCell('D21').value, 'Désignation');
   assert.equal(sheet.getCell('E21').value, 'Montant');
   assert.equal(sheet.getCell('D22').value, 'Dépense test');
   assert.equal(sheet.getCell('E22').value, 650_000);
   assert.equal(sheet.getCell('A21').value, 'Total');
-  assert.equal(sheet.getCell('B21').value.formula, 'B15+B17+F13');
+  assert.equal(sheet.getCell('B21').value.formula, 'B15+B17+SUM(B18:B18)');
   assert.equal(sheet.getCell('B21').value.result, 730_000);
   assert.equal(sheet.getCell('A30').value.trim(), 'Epargne pension père');
   assert.equal(sheet.getCell('B30').value, 364_000);
@@ -522,6 +525,29 @@ test('September and October show the boutique total even when item rows have no 
   }
 });
 
+test('September and November export an undetailed boutique purchase as one account total', async () => {
+  for (const monthKey of ['2026-09', '2026-11']) {
+    const output = await buildReferenceWorkbook([monthData({
+      monthKey,
+      categories: [],
+      expenses: [{
+        title: 'Ravitaillement',
+        amount: 110_000,
+        category: 'Autres dépenses',
+      }],
+      boutiqueTotal: 0,
+      totalExpenses: 110_000,
+    })]);
+    const workbook = await workbookFromBuffer(await output.xlsx.writeBuffer());
+    const sheet = workbook.getWorksheet(MONTH_NAMES[Number(monthKey.slice(5, 7)) - 1]);
+    const boutiqueRow = findCellRow(sheet, 4, 'Compte boutique');
+
+    assert.ok(boutiqueRow);
+    assert.equal(sheet.getCell(boutiqueRow, 6).value, 110_000);
+    assert.equal(sheet.getRow(boutiqueRow).hidden, false);
+  }
+});
+
 test('unchecked exports show the prior month balance without its carryover', async () => {
   const month = monthData({
     monthKey: '2026-04',
@@ -608,7 +634,7 @@ test('annual exports keep monthly totals while hiding excluded resources rows', 
     assert.equal(sheet.getCell('B24').value, null);
     assert.equal(sheet.getCell('A30').value.trim(), 'Epargne pension père');
     assert.equal(sheet.getCell('B30').value, 0);
-    assert.equal(sheet.getCell('B21').value.formula, 'B15+B17+F13');
+    assert.equal(sheet.getCell('B21').value.formula, 'B15+B17');
     assert.ok(sheet.model.merges.includes('A14:B14'));
     assert.ok(sheet.model.merges.includes(
       MONTH_NAMES.indexOf(monthLabel) < 8 ? 'D20:E20' : 'D20:F20',
@@ -710,7 +736,7 @@ test('reference exports expand tenants, income sources and expense rows without 
   assert.ok(sheet.getColumn(4).width <= 50);
   assert.equal(sheet.getCell('A20').value, 'Source 2');
   assert.equal(sheet.getCell('A22').value, 'Source 4');
-  assert.equal(sheet.getCell('B23').value.formula, 'B16+B18+F14+SUM(B19:B22)');
+  assert.equal(sheet.getCell('B23').value.formula, 'B16+B18+SUM(B19:B22)');
   assert.ok(sheet.model.merges.includes(`D${expenseTitleRow}:E${expenseTitleRow}`));
   assert.ok(!sheet.model.merges.includes(`D${expenseTitleRow}:N${expenseTitleRow}`));
   assert.ok(sheet.model.merges.includes('A15:B15'));

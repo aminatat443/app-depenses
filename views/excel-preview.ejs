@@ -22,7 +22,7 @@
               <tr><td><%= tenant.name %></td><td><%= tenant.housingType %></td><td><%= tenant.peopleCount %></td><td class="amount-cell"><strong><%= formatCurrency(tenant.expectedAmount) %></strong></td><td><%= tenant.status %></td></tr>
             <% }) %>
           </tbody>
-          <tfoot><tr><td colspan="3"><strong>Total</strong></td><td class="amount-cell"><strong><%= formatCurrency(month.rentExpected) %></strong></td><td><%= month.rentReceived ? 'Paiements reçus: ' + formatCurrency(month.rentReceived) : '' %></td></tr></tfoot>
+          <tfoot><tr><td colspan="3"><strong>Total</strong></td><td class="amount-cell"><strong><%= formatCurrency(month.rentExpected) %></strong></td><td><%= month.rentReceived ? 'Paiements reçus pour ' + month.previousMonthLabel + ' : ' + formatCurrency(month.rentReceived) : '' %></td></tr></tfoot>
         </table>
       </div>
       <div class="table-wrap">

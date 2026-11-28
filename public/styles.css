@@ -479,6 +479,10 @@ svg { display: block; }
 }
 .category-list { display: grid; gap: 17px; margin-top: 22px; }
 .category-item { display: grid; gap: 7px; }
+.category-item-link { border-radius: 5px; color: inherit; text-decoration: none; }
+.category-item-link:hover .category-name,
+.category-item-link:focus-visible .category-name { color: var(--color-primary); }
+.category-item-link:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
 .category-label { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-size: 10px; }
 .category-label strong { color: #455e58; font-size: 10px; font-weight: 650; white-space: nowrap; }
 .category-name { display: flex; min-width: 0; align-items: center; gap: 7px; overflow: hidden; color: #304844; text-overflow: ellipsis; white-space: nowrap; }

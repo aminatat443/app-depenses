@@ -662,7 +662,12 @@ test('monthly revenues, exceptional income, rent and protected savings stay sepa
     const exportedMonth = XLSX.read(Buffer.from(await monthlyExport.arrayBuffer()), { type: 'buffer' });
     assert.equal(exportedMonth.Sheets.Novembre.B15.v, 180000);
     assert.equal(exportedMonth.Sheets.Novembre.B17.v, 350000);
-    assert.equal(exportedMonth.Sheets.Novembre.B21.f, 'B15+B17+F13+SUM(B18:B18)');
+    assert.equal(exportedMonth.Sheets.Novembre.B21.f, 'B15+B17+SUM(B18:B19)');
+    assert.equal(exportedMonth.Sheets.Novembre.E13.v, "Paiements reçus pour les loyers d'Octobre");
+    assert.equal(exportedMonth.Sheets.Novembre.A18.v, 'Prime exceptionnelle');
+    assert.equal(exportedMonth.Sheets.Novembre.A19.v, 'Loyers encaissés en Novembre');
+    assert.equal(exportedMonth.Sheets.Novembre.B19.v, 100000);
+    assert.equal(exportedMonth.Sheets.Novembre.F13.v, 0);
     assert.equal(exportedMonth.Sheets.Novembre.B21.v, 660000);
     assert.equal(exportedMonth.Sheets.Novembre.A24?.v, undefined);
     assert.equal(exportedMonth.Sheets.Novembre.B24?.v, undefined);
@@ -947,6 +952,7 @@ test('rent Excel statuses match each month obligation and the rents page', async
       payments: [40_000, 60_000],
       status: 'PAYÉ',
     },
+    { key: 'paid-later', firstName: 'Loyer', lastName: 'Versé après', expected: 40_000, paid: 40_000, status: 'PAYÉ' },
     { key: 'other-month', firstName: 'Loyer', lastName: 'AutreMois', expected: 70_000, paid: 0, status: 'IMPAYÉ' },
     { key: 'overpaid', firstName: 'Loyer', lastName: 'TropPerçu', expected: 50_000, paid: 60_000, status: 'PAYÉ' },
     {
@@ -998,11 +1004,17 @@ test('rent Excel statuses match each month obligation and the rents page', async
         payments = [];
       }
       for (const [index, amount] of payments.entries()) {
+        const receivedMonth = renter.key === 'paid-later' ? '2027-08' : '2027-07';
         await db.prepare(`
           INSERT INTO rent_payments (
             obligation_id, amount, payment_date, received_month_key
-          ) VALUES (?, ?, ?, '2027-07')
-        `).run(obligation.lastInsertRowid, amount, `2027-07-${String(index + 1).padStart(2, '0')}`);
+          ) VALUES (?, ?, ?, ?)
+        `).run(
+          obligation.lastInsertRowid,
+          amount,
+          `${receivedMonth}-${String(index + 1).padStart(2, '0')}`,
+          receivedMonth,
+        );
       }
     }
 
@@ -1020,6 +1032,27 @@ test('rent Excel statuses match each month obligation and the rents page', async
       assert.equal(response.status, 200);
       const workbook = await loadExcelJsWorkbook(Buffer.from(await response.arrayBuffer()));
       const sheet = workbook.getWorksheet('Juillet');
+      let paymentTotalRow = 1;
+      while (
+        paymentTotalRow <= sheet.rowCount
+        && sheet.getCell(paymentTotalRow, 5).value !== 'Paiements reçus pour les loyers de Juin'
+      ) paymentTotalRow += 1;
+      let currentRentIncomeRow = 1;
+      while (
+        currentRentIncomeRow <= sheet.rowCount
+        && sheet.getCell(currentRentIncomeRow, 1).value !== 'Loyers encaissés en Juillet'
+      ) currentRentIncomeRow += 1;
+      let totalIncomeRow = 1;
+      while (totalIncomeRow <= sheet.rowCount && sheet.getCell(totalIncomeRow, 1).value !== 'Total') {
+        totalIncomeRow += 1;
+      }
+      assert.equal(sheet.getCell('A1').value, 'Loyers et paiements du mois de Juin');
+      assert.ok(paymentTotalRow <= sheet.rowCount);
+      assert.equal(sheet.getCell(paymentTotalRow, 6).value.result, 330_000);
+      assert.ok(currentRentIncomeRow <= sheet.rowCount);
+      assert.equal(sheet.getCell(currentRentIncomeRow, 2).value, 290_000);
+      assert.ok(totalIncomeRow <= sheet.rowCount);
+      assert.equal(sheet.getCell(totalIncomeRow, 2).value.result, 290_000);
       return new Map(cases.map((renter) => {
         const fullName = `${renter.firstName} ${renter.lastName}`;
         let rowNumber = 3;
@@ -1243,6 +1276,38 @@ test('POST /expenses stores an ordinary expense', async () => {
     assert.deepEqual(Buffer.from(await receiptResponse.arrayBuffer()), receiptBytes);
   } finally {
     server.close();
+  }
+});
+
+test('dashboard category links open a filtered expense list with edit actions', async () => {
+  const category = await db.prepare("SELECT id FROM categories WHERE name = 'Factures'").get();
+  const expense = await db.prepare(`
+    INSERT INTO expenses (title, category_id, amount, expense_date, month_key)
+    VALUES ('Dépense catégorie tableau test', ?, 4500, '2028-09-10', '2028-09')
+  `).run(category.id);
+  const server = await startServer();
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const dashboard = await (await authedFetch(`${baseUrl}/?month=2028-09`)).text();
+    assert.match(dashboard, new RegExp(
+      `href="/expenses\\?month=2028-09&amp;category=${category.id}" aria-label="Voir les dépenses de Factures"`,
+    ));
+
+    const filteredExpenses = await (await authedFetch(
+      `${baseUrl}/expenses?month=2028-09&category=${category.id}`,
+    )).text();
+    assert.match(filteredExpenses, new RegExp(`<option value="${category.id}" selected>Factures</option>`));
+    assert.match(filteredExpenses, /aria-label="Modifier Dépense catégorie tableau test"/);
+
+    const monthly = await (await authedFetch(`${baseUrl}/monthly?year=2028&month=9`)).text();
+    assert.match(monthly, new RegExp(
+      `href="/expenses\\?month=2028-09&amp;category=${category.id}">Voir les dépenses`,
+    ));
+  } finally {
+    await db.prepare('DELETE FROM expenses WHERE id = ?').run(expense.lastInsertRowid);
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 
@@ -1521,7 +1586,7 @@ test('GET /export/2026 returns the twelve reference sheets and annual summary', 
       previousClosingBalance = finance.closingBalance;
     }
     assert.equal(workbook.Sheets.Décembre.B23.v, workbook.Sheets.Novembre.B22.v);
-    assert.match(workbook.Sheets.Janvier.A1.v, /Loyers du mois de Décembre 2025/);
+    assert.match(workbook.Sheets.Janvier.A1.v, /Loyers et paiements du mois de Décembre 2025/);
     assert.match(workbook.Sheets.Janvier.D20.v, /DÉPENSES DU MOIS DE JANVIER/);
     const januaryExpenseTotalRow = findXlsxColumnRow(workbook.Sheets.Janvier, 'D', 'Total général');
     assert.ok(januaryExpenseTotalRow);
@@ -1595,7 +1660,7 @@ test('monthly exports provide XLSX, CSV and PDF formats', async () => {
     assert.equal(workbookResponse.status, 200);
     const workbook = XLSX.read(Buffer.from(await workbookResponse.arrayBuffer()), { type: 'buffer' });
     assert.deepEqual(workbook.SheetNames, ['Novembre']);
-    assert.match(workbook.Sheets.Novembre.A1.v, /Loyers du mois d'Octobre/);
+    assert.match(workbook.Sheets.Novembre.A1.v, /Loyers et paiements du mois d'Octobre/);
     const novemberExpenseTotalRow = findXlsxColumnRow(workbook.Sheets.Novembre, 'D', 'Total général');
     assert.ok(novemberExpenseTotalRow);
     assert.equal(workbook.Sheets.Novembre[`F${novemberExpenseTotalRow}`].v, 0);
@@ -1727,6 +1792,42 @@ test('monthly exports include a standalone Compte boutique total without item de
   } finally {
     await db.prepare('DELETE FROM expenses WHERE id = ?').run(expense.lastInsertRowid);
     await db.prepare("UPDATE categories SET type = 'boutique' WHERE id = ?").run(category.id);
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('September and November Excel exports show the total-only Compte boutique entry', async () => {
+  const rows = [];
+  for (const monthKey of ['2026-09', '2026-11']) {
+    const result = await db.prepare(`
+      INSERT INTO grocery_items
+        (item_name, purchase_date, month_key, quantity, unit, unit_price, total_amount, quantity_known, unit_price_known)
+      VALUES ('Compte boutique', NULL, ?, 0, NULL, 0, 75000, 0, 0)
+    `).run(monthKey);
+    rows.push(result.lastInsertRowid);
+  }
+  const server = await startServer();
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    for (const month of [9, 11]) {
+      const monthKey = `2026-${String(month).padStart(2, '0')}`;
+      const finance = await (await authedFetch(
+        `${baseUrl}/finance/monthly-data?month=${monthKey}`,
+      )).json();
+      const response = await authedFetch(`${baseUrl}/export/month/2026/${month}`);
+      const workbook = await loadExcelJsWorkbook(Buffer.from(await response.arrayBuffer()));
+      const sheet = workbook.getWorksheet(month === 9 ? 'Septembre' : 'Novembre');
+      const boutiqueRow = findExcelColumnRow(sheet, 4, 'Compte boutique');
+
+      assert.equal(response.status, 200);
+      assert.ok(boutiqueRow);
+      assert.equal(sheet.getCell(boutiqueRow, 6).value, finance.boutiqueExpenses);
+      assert.ok(finance.boutiqueExpenses > 0);
+    }
+  } finally {
+    await db.prepare('DELETE FROM grocery_items WHERE id = ANY(?)').run(rows);
     await new Promise((resolve) => server.close(resolve));
   }
 });

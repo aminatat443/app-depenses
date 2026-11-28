@@ -249,12 +249,12 @@ const currentDashboard = async (monthKey, period) => {
   `).all(monthKey);
 
   const categoryBreakdown = await db.prepare(`
-    SELECT c.name, c.color, COALESCE(SUM(e.amount), 0) AS total
+    SELECT c.id, c.name, c.color, c.type, COALESCE(SUM(e.amount), 0) AS total
     FROM categories c
     LEFT JOIN expenses e ON e.category_id = c.id
       AND e.funding_source <> 'protected_savings'
       AND COALESCE(NULLIF(e.month_key, ''), to_char(e.expense_date, 'YYYY-MM')) = ?
-    GROUP BY c.id, c.name
+    GROUP BY c.id, c.name, c.color, c.type
     HAVING SUM(e.amount) > 0
     ORDER BY total DESC
     LIMIT 5
@@ -2267,6 +2267,7 @@ async function getReferenceMonthData(year, month) {
     incomes,
     monthlyRevenue,
     rentPayments,
+    cashRentPayments,
     expenses,
     groceries,
     categories,
@@ -2308,6 +2309,13 @@ async function getReferenceMonthData(year, month) {
       SELECT p.amount
       FROM rent_payments p
       JOIN rent_obligations o ON o.id = p.obligation_id
+      WHERE o.month_key = ?
+      ORDER BY p.id
+    `).all(previousMonthKey),
+    db.prepare(`
+      SELECT p.amount
+      FROM rent_payments p
+      JOIN rent_obligations o ON o.id = p.obligation_id
       WHERE COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
       ORDER BY p.id
     `).all(monthKey),
@@ -2344,6 +2352,7 @@ async function getReferenceMonthData(year, month) {
     ))
     .map((income) => ({ source: income.source, amount: Number(income.amount) }));
   const rentReceived = rentPayments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+  const cashRentReceived = cashRentPayments.reduce((sum, payment) => sum + Number(payment.amount), 0);
   const protectedExpenseRows = expenses
     .filter((row) => row.funding_source === 'protected_savings')
     .map((row) => ({
@@ -2402,10 +2411,17 @@ async function getReferenceMonthData(year, month) {
   });
   const sum = (rows) => rows.reduce((total, row) => total + Number(row.amount), 0);
   if (Math.abs(sum(otherIncomes) + pensionPere + pape - Number(finance.ordinaryIncome || 0)) > 0.01
-    || Math.abs(rentReceived - Number(finance.rentReceived || 0)) > 0.01
+    || Math.abs(cashRentReceived - Number(finance.rentReceived || 0)) > 0.01
     || Math.abs(sum(expenseRows) - Number(finance.totalExpenses || 0)) > 0.01
     || Math.abs(sum(protectedExpenseRows) - Number(finance.protectedSavingsExpenses || 0)) > 0.01) {
     throw new Error(`Les totaux de ${monthKey} ne correspondent pas aux opérations de la base.`);
+  }
+  const exportOtherIncomes = [...otherIncomes];
+  if (cashRentReceived > 0) {
+    exportOtherIncomes.push({
+      source: `Loyers encaissés en ${monthLabel}`,
+      amount: cashRentReceived,
+    });
   }
 
   return {
@@ -2419,7 +2435,7 @@ async function getReferenceMonthData(year, month) {
     rentReceived,
     pensionPere,
     pape,
-    otherIncomes,
+    otherIncomes: exportOtherIncomes,
     incomeTotal: Number(finance.incomeTotal),
     openingBalance: Number(finance.openingBalance),
     openingBalanceWithoutCarryover: Number(previousFinance.closingBalance)

@@ -122,10 +122,10 @@
             <% if (dashboard.categoryBreakdown.length) { %>
               <div class="category-list">
                 <% dashboard.categoryBreakdown.forEach((item) => { %>
-                  <div class="category-item">
+                  <a class="category-item category-item-link" href="/expenses?month=<%= encodeURIComponent(dashboard.monthKey) %>&amp;category=<%= item.id %>" aria-label="Voir les dépenses de <%= item.name %>">
                     <div class="category-label"><span class="category-name"><i class="category-swatch" style="--category-color:<%= item.color || '#147967' %>"></i><%= item.name %></span><strong><%= formatCurrency(item.total) %></strong></div>
                     <div class="category-track"><span style="--category-color:<%= item.color || '#147967' %>;--category-width:<%= (item.total / dashboard.categoryTotal) * 100 %>%"></span></div>
-                  </div>
+                  </a>
                 <% }) %>
               </div>
             <% } else { %>
