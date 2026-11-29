@@ -227,7 +227,7 @@
           <div><strong><%= payment.first_name %> <%= payment.last_name %></strong><span><%= payment.floor %> · <%= payment.unit_label %></span></div>
           <div>
             <strong><%= formatCurrency(payment.amount) %></strong>
-            <span><%= payment.payment_date ? formatDate(payment.payment_date) : 'Date non renseignée' %><%= payment.payment_method ? ` · ${payment.payment_method}` : '' %></span>
+            <span>Loyer du mois de <%= payment.obligationMonthLabel %> · <%= payment.payment_date ? formatDate(payment.payment_date) : 'Date non renseignée' %><%= payment.payment_method ? ` · ${payment.payment_method}` : '' %></span>
             <button class="table-action icon-action danger rent-payment-delete" type="button"
               aria-label="Supprimer le paiement de <%= payment.first_name %> <%= payment.last_name %> de <%= formatCurrency(payment.amount) %>"
               title="Supprimer ce paiement"

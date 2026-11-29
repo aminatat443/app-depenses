@@ -2,6 +2,7 @@ const express = require('express');
 const { db } = require('./db');
 const { calculateMonthlyBalance } = require('./monthly-balance');
 const { getRentPaymentStatus } = require('./rent-status');
+const { getRentPaymentPeriodsSql } = require('./rent-period');
 
 const router = express.Router();
 const FLOORS = ['Rez-de-chaussée', '1er étage', '2e étage', '3e étage'];
@@ -52,6 +53,7 @@ async function writeAudit(userId, entityType, entityId, action, beforeData, afte
 }
 
 async function getMonthlyFinance(monthKey) {
+  const { receivedMonthSql } = getRentPaymentPeriodsSql();
   const expenses = await db.prepare(`
     SELECT COALESCE(NULLIF(e.month_key, ''), to_char(e.expense_date, 'YYYY-MM')) AS month,
       SUM(CASE WHEN c.type = 'boutique' OR LOWER(BTRIM(c.name)) = 'compte boutique'
@@ -87,12 +89,11 @@ async function getMonthlyFinance(monthKey) {
     WHERE month_key >= '2026-01' AND month_key <= ?
   `).all(monthKey);
   const rentPayments = await db.prepare(`
-    SELECT COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) AS month,
+    SELECT ${receivedMonthSql} AS month,
       SUM(p.amount) AS total
     FROM rent_payments p
     JOIN rent_obligations o ON o.id = p.obligation_id
-    WHERE COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key)
-      BETWEEN '2026-01' AND ?
+    WHERE ${receivedMonthSql} BETWEEN '2026-01' AND ?
     GROUP BY month
   `).all(monthKey);
   const savings = await db.prepare(`
@@ -332,37 +333,42 @@ router.get('/rents', async (req, res) => {
   const obligationMonthKey = validMonth(req.query.obligation_month)
     ? req.query.obligation_month
     : shiftMonth(collectionMonthKey, -1);
+  const paymentPeriods = getRentPaymentPeriodsSql('p', 'source_obligation');
   const obligationRows = await db.prepare(`
     SELECT o.id, o.month_key, o.expected_amount, t.first_name, t.last_name,
-      u.floor, u.label AS unit_label, COALESCE(SUM(p.amount), 0) AS amount_paid,
-      COALESCE(SUM(CASE
-        WHEN COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
-        THEN p.amount ELSE 0 END
-      ), 0) AS amount_received
+      u.floor, u.label AS unit_label,
+      COALESCE(payment_totals.amount_paid, 0) AS amount_paid,
+      COALESCE(payment_totals.amount_received, 0) AS amount_received
     FROM rent_obligations o
     JOIN tenants t ON t.id = o.tenant_id
     JOIN units u ON u.id = t.unit_id
-    LEFT JOIN rent_payments p ON p.obligation_id = o.id
+    LEFT JOIN LATERAL (
+      SELECT SUM(p.amount) AS amount_paid,
+        SUM(CASE WHEN ${paymentPeriods.receivedMonthSql} = ? THEN p.amount ELSE 0 END) AS amount_received
+      FROM rent_payments p
+      JOIN rent_obligations source_obligation ON source_obligation.id = p.obligation_id
+      WHERE source_obligation.tenant_id = o.tenant_id
+        AND ${paymentPeriods.obligationMonthSql} = o.month_key
+    ) payment_totals ON TRUE
     WHERE o.month_key = ?
-    GROUP BY o.id, t.first_name, t.last_name, u.floor, u.label
     ORDER BY u.floor, u.label, t.last_name, t.first_name
   `).all(collectionMonthKey, obligationMonthKey);
   const obligations = obligationRows.map((row) => ({
     ...row,
     status: getRentPaymentStatus(row.expected_amount, row.amount_paid),
   }));
+  const paymentPeriodsForDetails = getRentPaymentPeriodsSql();
   const paymentDetails = await db.prepare(`
     SELECT p.id, p.amount, p.payment_date, p.payment_method, p.comment,
-      o.month_key AS "obligationMonthKey",
-      COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key)
-        AS "receivedMonthKey",
+      ${paymentPeriodsForDetails.obligationMonthSql} AS "obligationMonthKey",
+      ${paymentPeriodsForDetails.receivedMonthSql} AS "receivedMonthKey",
       o.expected_amount, t.first_name, t.last_name, u.floor, u.label AS unit_label
     FROM rent_payments p
     JOIN rent_obligations o ON o.id = p.obligation_id
     JOIN tenants t ON t.id = o.tenant_id
     JOIN units u ON u.id = t.unit_id
-    WHERE o.month_key = ?
-      AND COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
+    WHERE ${paymentPeriodsForDetails.obligationMonthSql} = ?
+      AND ${paymentPeriodsForDetails.receivedMonthSql} = ?
     ORDER BY p.payment_date DESC, p.id DESC
   `).all(obligationMonthKey, collectionMonthKey);
   const totals = obligations.reduce((result, row) => {
@@ -411,17 +417,23 @@ async function markRentObligationsPaid(
   const placeholders = obligationIds?.map(() => '?').join(', ');
   const idClause = obligationIds ? ` AND id IN (${placeholders})` : '';
   const obligationIdClause = obligationIds ? ` AND o.id IN (${placeholders})` : '';
+  const paymentPeriods = getRentPaymentPeriodsSql('p', 'source_obligation');
   return db.transaction(async () => {
     const locked = await db.prepare(`
       SELECT id FROM rent_obligations WHERE month_key = ?${idClause} ORDER BY id FOR UPDATE
     `).all(monthKey, ...(obligationIds || []));
     if (obligationIds && locked.length !== obligationIds.length) return null;
     const obligations = await db.prepare(`
-      SELECT o.id, o.month_key, o.expected_amount, COALESCE(SUM(p.amount), 0) AS amount_paid
+      SELECT o.id, o.month_key, o.expected_amount, COALESCE(payments.amount_paid, 0) AS amount_paid
       FROM rent_obligations o
-      LEFT JOIN rent_payments p ON p.obligation_id = o.id
+      LEFT JOIN LATERAL (
+        SELECT SUM(p.amount) AS amount_paid
+        FROM rent_payments p
+        JOIN rent_obligations source_obligation ON source_obligation.id = p.obligation_id
+        WHERE source_obligation.tenant_id = o.tenant_id
+          AND ${paymentPeriods.obligationMonthSql} = o.month_key
+      ) payments ON TRUE
       WHERE o.month_key = ?${obligationIdClause}
-      GROUP BY o.id
       ORDER BY o.id
     `).all(monthKey, ...(obligationIds || []));
     let count = 0;
@@ -517,8 +529,14 @@ router.post('/rents/:id/payments', async (req, res) => {
   const obligation = await db.transaction(async () => {
     const row = await db.prepare('SELECT * FROM rent_obligations WHERE id = ? FOR UPDATE').get(obligationId);
     if (!row) return null;
-    const paid = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM rent_payments WHERE obligation_id = ?')
-      .get(obligationId);
+    const paymentPeriods = getRentPaymentPeriodsSql('p', 'source_obligation');
+    const paid = await db.prepare(`
+      SELECT COALESCE(SUM(p.amount), 0) AS total
+      FROM rent_payments p
+      JOIN rent_obligations source_obligation ON source_obligation.id = p.obligation_id
+      WHERE source_obligation.tenant_id = ?
+        AND ${paymentPeriods.obligationMonthSql} = ?
+    `).get(row.tenant_id, row.month_key);
     if (Number(paid.total) + amount > Number(row.expected_amount)) {
       throw new Error('Le paiement dépasse le solde de loyer restant.');
     }
@@ -590,16 +608,20 @@ router.get('/income', async (req, res) => {
     db.prepare('SELECT * FROM monthly_revenues WHERE month_key = ?').get(monthKey),
     getMonthlyFinance(monthKey),
     db.prepare(`
-      SELECT p.id, p.payment_date, p.amount, p.payment_method, t.first_name, t.last_name,
-        u.floor, u.label AS unit_label
+      SELECT p.id, p.payment_date, p.amount, p.payment_method,
+        ${getRentPaymentPeriodsSql().obligationMonthSql} AS "obligationMonthKey",
+        t.first_name, t.last_name, u.floor, u.label AS unit_label
       FROM rent_payments p
       JOIN rent_obligations o ON o.id = p.obligation_id
       JOIN tenants t ON t.id = o.tenant_id
       JOIN units u ON u.id = t.unit_id
-      WHERE COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
+      WHERE ${getRentPaymentPeriodsSql().receivedMonthSql} = ?
       ORDER BY p.payment_date DESC NULLS LAST, p.id DESC
     `).all(monthKey),
   ]);
+  rentPayments.forEach((payment) => {
+    payment.obligationMonthLabel = formatMonthLabel(payment.obligationMonthKey);
+  });
   const baseRows = incomeRows.filter((income) => isPrimaryRevenueSource(income.source));
   const legacyAmount = (source) => baseRows
     .filter((income) => normalizeSource(income.source) === source)

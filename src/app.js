@@ -35,6 +35,7 @@ const {
   summarizeRecords,
 } = require('./excel');
 const { buildReferenceWorkbook, MONTH_NAMES } = require('./template-export');
+const { getRentPaymentPeriodsSql } = require('./rent-period');
 const {
   buildCategoryPresentation,
   filterCategoryPresentation,
@@ -1114,6 +1115,7 @@ app.get('/history', async (req, res) => {
     : '';
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const pageSize = 50;
+  const rentPeriods = getRentPaymentPeriodsSql();
   const operationQuery = `
     SELECT * FROM (
       SELECT e.id, e.title, e.amount, e.expense_date AS date, e.funding_source,
@@ -1143,8 +1145,8 @@ app.get('/history', async (req, res) => {
       UNION ALL
       SELECT p.id, CONCAT('Loyer ', t.first_name, ' ', t.last_name) AS title,
         p.amount, p.payment_date AS date, NULL AS funding_source,
-        COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) AS month,
-        o.month_key AS source_month, p.id AS source_id, 'Loyer' AS category,
+        ${rentPeriods.receivedMonthSql} AS month,
+        ${rentPeriods.obligationMonthSql} AS source_month, p.id AS source_id, 'Loyer' AS category,
         'rent' AS type, CONCAT(u.floor, ' · ', u.label) AS beneficiary,
         CONCAT_WS(' ', t.first_name, t.last_name, u.floor, u.label, p.payment_method) AS search_text
       FROM rent_payments p
@@ -2260,6 +2262,8 @@ async function getReferenceMonthData(year, month) {
   const previousMonthKey = `${previousDate.getUTCFullYear()}-${String(previousDate.getUTCMonth() + 1).padStart(2, '0')}`;
   const monthLabel = MONTH_NAMES[month - 1];
   const previousMonthLabel = `${MONTH_NAMES[previousDate.getUTCMonth()]}${previousDate.getUTCFullYear() === year ? '' : ` ${previousDate.getUTCFullYear()}`}`;
+  const rentPeriods = getRentPaymentPeriodsSql();
+  const tenantPaymentPeriods = getRentPaymentPeriodsSql('p', 'payment_obligation');
   const [
     finance,
     previousFinance,
@@ -2286,7 +2290,11 @@ async function getReferenceMonthData(year, month) {
       JOIN units u ON u.id = t.unit_id
       LEFT JOIN rent_obligations o ON o.tenant_id = t.id AND o.month_key = ?
       LEFT JOIN LATERAL (
-        SELECT SUM(amount) AS paid_amount FROM rent_payments WHERE obligation_id = o.id
+        SELECT SUM(p.amount) AS paid_amount
+        FROM rent_payments p
+        JOIN rent_obligations payment_obligation ON payment_obligation.id = p.obligation_id
+        WHERE payment_obligation.tenant_id = t.id
+          AND ${tenantPaymentPeriods.obligationMonthSql} = ?
       ) p ON TRUE
       WHERE o.id IS NOT NULL OR (
         t.is_active = TRUE
@@ -2298,7 +2306,7 @@ async function getReferenceMonthData(year, month) {
         WHEN '2e étage' THEN 2
         WHEN '3e étage' THEN 3
         ELSE 4 END, u.label, t.last_name, t.first_name
-    `).all(previousMonthKey, previousMonthKey, previousMonthKey),
+    `).all(previousMonthKey, previousMonthKey, previousMonthKey, previousMonthKey),
     db.prepare(`
       SELECT source, SUM(amount) AS amount
       FROM incomes WHERE month_key = ?
@@ -2309,15 +2317,15 @@ async function getReferenceMonthData(year, month) {
       SELECT p.amount
       FROM rent_payments p
       JOIN rent_obligations o ON o.id = p.obligation_id
-      WHERE o.month_key = ?
+      WHERE ${rentPeriods.obligationMonthSql} = ?
       ORDER BY p.id
     `).all(previousMonthKey),
     db.prepare(`
-      SELECT p.amount, o.month_key AS "obligationMonthKey"
+      SELECT p.amount, ${rentPeriods.obligationMonthSql} AS "obligationMonthKey"
       FROM rent_payments p
       JOIN rent_obligations o ON o.id = p.obligation_id
-      WHERE COALESCE(NULLIF(p.received_month_key, ''), to_char(p.payment_date, 'YYYY-MM'), o.month_key) = ?
-      ORDER BY o.month_key, p.id
+      WHERE ${rentPeriods.receivedMonthSql} = ?
+      ORDER BY "obligationMonthKey", p.id
     `).all(monthKey),
     db.prepare(`
       SELECT e.id, e.category_id, e.expense_date, e.title, e.amount, e.funding_source,
