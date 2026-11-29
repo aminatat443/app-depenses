@@ -23,8 +23,22 @@
     return url;
   };
 
-  const captionFromExcelContainer = (container) =>
-    container.dataset.excelCaption || 'Classeur Excel · Dépenses maison';
+  const captionFromExcelContainer = (container) => {
+    const baseCaption = container.dataset.excelCaption || 'Classeur Excel · Dépenses maison';
+    const form = container.closest('form');
+    if (!form) return baseCaption;
+
+    const options = [];
+    const annualSummary = form.elements.namedItem('includeAnnualSummary');
+    if (annualSummary instanceof HTMLInputElement) {
+      options.push(annualSummary.checked ? 'Récapitulatif annuel inclus' : 'Récapitulatif annuel exclu');
+    }
+    const carryover = form.elements.namedItem('includeCarryover');
+    if (carryover instanceof HTMLInputElement) {
+      options.push(carryover.checked ? 'Report inclus dans le calcul' : 'Report exclu du calcul');
+    }
+    return options.length ? `${baseCaption}\n${options.join(' · ')}` : baseCaption;
+  };
 
   document.addEventListener('click', async (event) => {
     if (!(event.target instanceof Element)) return;
