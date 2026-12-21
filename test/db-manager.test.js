@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
+const { S3Client } = require('@aws-sdk/client-s3');
 
 const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-depenses-db-manager-test-'));
 const appDataDir = path.join(testDataDir, 'data');
@@ -16,6 +18,10 @@ process.env.PGDATABASE = 'unavailable_db_manager_test';
 process.env.PGUSER = 'test';
 process.env.APP_DATA_DIR = appDataDir;
 process.env.RESTORE_MARKER = restoreMarker;
+process.env.R2_BUCKET = 'test-backup-bucket';
+process.env.R2_ACCOUNT_ID = 'test-account';
+process.env.R2_ACCESS_KEY_ID = 'test-access-key';
+process.env.R2_SECRET_ACCESS_KEY = 'test-secret-key';
 
 const { hashPassword, SESSION_COOKIE } = require('../src/auth');
 let app;
@@ -25,6 +31,23 @@ let baseUrl;
 let managerCookie;
 let managerCsrfToken;
 const backupName = 'recovery-test.dump';
+const remoteBackupName = 'cloud-recovery.dump';
+const originalS3Send = S3Client.prototype.send;
+S3Client.prototype.send = async function send(command) {
+  if (command.constructor.name === 'ListObjectsV2Command') {
+    return {
+      Contents: [
+        { Key: `backups/${remoteBackupName}`, Size: 2048, LastModified: new Date('2026-12-01T10:00:00Z') },
+        { Key: 'backups/readme.txt', Size: 25, LastModified: new Date('2026-12-02T10:00:00Z') },
+      ],
+      IsTruncated: false,
+    };
+  }
+  if (command.constructor.name === 'GetObjectCommand') {
+    return { Body: Readable.from(['mock PostgreSQL custom archive']) };
+  }
+  throw new Error('Unexpected mocked S3 command.');
+};
 
 test.before(async () => {
   process.env.DB_MANAGER_USERNAME = 'recovery-user';
@@ -52,6 +75,7 @@ test.before(async () => {
 test.after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
   if (db) await db.close();
+  S3Client.prototype.send = originalS3Send;
   fs.rmSync(testDataDir, { recursive: true, force: true });
 });
 
@@ -111,6 +135,8 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
   const html = await diagnostics.text();
   assert.match(html, /État de la base/);
   assert.match(html, new RegExp(backupName));
+  assert.match(html, new RegExp(remoteBackupName));
+  assert.match(html, /Cloudflare R2/);
   assert.doesNotMatch(html, /\/expenses|\/categories|\/account/);
   assert.doesNotMatch(html, /global-search/);
   assert.doesNotMatch(html, /data-modal-confirm="\/backup\/create"/);
@@ -216,6 +242,24 @@ test('restore requires the session CSRF token and invokes pg_restore', async () 
   assert.match(await restore.text(), /restauration a été exécutée/i);
   const restoreArgs = JSON.parse(fs.readFileSync(restoreMarker, 'utf8'));
   assert.ok(restoreArgs.includes(path.join(appDataDir, 'backups', backupName)));
+});
+
+test('manager can restore a listed Cloudflare R2 backup', async () => {
+  const restore = await fetch(`${baseUrl}/backup/restore-cloud/${remoteBackupName}`, {
+    method: 'POST',
+    headers: {
+      Cookie: managerCookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({ csrfToken: managerCsrfToken }),
+    redirect: 'manual',
+  });
+  assert.equal(restore.status, 503);
+  assert.match(await restore.text(), /La sauvegarde R2 a été restaurée/);
+  const restoreArgs = JSON.parse(fs.readFileSync(restoreMarker, 'utf8'));
+  const downloadedFile = restoreArgs.at(-1);
+  assert.match(downloadedFile, /\.restore-[0-9a-f-]+\.dump$/);
+  assert.equal(fs.existsSync(downloadedFile), false);
 });
 
 test('unknown account paths do not expose application routes', async () => {

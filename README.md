@@ -65,12 +65,16 @@ invalide, la connexion de secours est refusée avec un message explicite.
 - Détection de doublons potentiels dans les anciens imports
 - Sauvegarde optionnelle vers Cloudflare R2
 - Restauration de sauvegardes locales depuis l’interface
+- Consultation et restauration des sauvegardes R2 depuis l’interface
 
 ## Sauvegarde
 
 La base PostgreSQL est sauvegardée dans `data/backups/` via la route `/backup`.
 Les sauvegardes sont vérifiées avec `pg_restore --list` avant d’être proposées.
-Si les variables R2 sont configurées, elles sont également envoyées vers Cloudflare R2.
+Si `R2_BUCKET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` et `R2_SECRET_ACCESS_KEY`
+sont configurées dans `.env`, les copies sont également envoyées vers
+Cloudflare R2 et apparaissent dans la section distante de la page Sauvegardes.
+Sans ces quatre variables, seules les copies locales sont affichées.
 
 ## Migration initiale depuis SQLite
 

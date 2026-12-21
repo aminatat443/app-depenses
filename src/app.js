@@ -2,13 +2,19 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('node:crypto');
+const { pipeline } = require('node:stream/promises');
 const express = require('express');
 const multer = require('multer');
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
 const XLSX = require('xlsx-js-style');
 const PDFDocument = require('pdfkit');
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const {
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} = require('@aws-sdk/client-s3');
 const { db, initializeDatabase } = require('./db');
 const { router: financeRouter, getMonthlyFinance, writeAudit } = require('./finance');
 const {
@@ -423,20 +429,20 @@ const ensureCategoryByName = async (name) => {
   return Number(result.lastInsertRowid);
 };
 
+const createR2Client = () => new S3Client({
+  region: 'auto',
+  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  credentials: {
+    accessKeyId: process.env.R2_ACCESS_KEY_ID,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+  },
+});
+
 const uploadBackupToR2 = async (filePath, fileName) => {
   if (!r2Configured) return null;
 
-  const client = new S3Client({
-    region: 'auto',
-    endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-    credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID,
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
-    },
-  });
-
   const fileBuffer = fs.readFileSync(filePath);
-  await client.send(new PutObjectCommand({
+  await createR2Client().send(new PutObjectCommand({
     Bucket: process.env.R2_BUCKET,
     Key: `backups/${fileName}`,
     Body: fileBuffer,
@@ -444,6 +450,61 @@ const uploadBackupToR2 = async (filePath, fileName) => {
   }));
 
   return `https://${process.env.R2_BUCKET}.r2.cloudflarestorage.com/backups/${fileName}`;
+};
+
+const listR2Backups = async () => {
+  if (!r2Configured) return [];
+  const client = createR2Client();
+  const backups = [];
+  let continuationToken;
+  do {
+    const result = await client.send(new ListObjectsV2Command({
+      Bucket: process.env.R2_BUCKET,
+      Prefix: 'backups/',
+      ContinuationToken: continuationToken,
+    }));
+    for (const object of result.Contents || []) {
+      const key = String(object.Key || '');
+      const fileName = key.startsWith('backups/') ? key.slice('backups/'.length) : '';
+      if (path.basename(fileName) !== fileName || !/\.dump$/i.test(fileName)) continue;
+      backups.push({
+        fileName,
+        size: Number(object.Size || 0),
+        lastModified: object.LastModified || null,
+      });
+    }
+    if (result.IsTruncated && !result.NextContinuationToken) {
+      throw new Error('R2 a signalé une page supplémentaire sans jeton de pagination.');
+    }
+    continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return backups.sort((left, right) => (
+    new Date(right.lastModified || 0).getTime() - new Date(left.lastModified || 0).getTime()
+  ));
+};
+
+const isValidBackupFileName = (fileName) => (
+  path.basename(fileName) === fileName && /\.dump$/i.test(fileName)
+);
+
+const restoreR2Backup = async (fileName) => {
+  if (!r2Configured) throw new Error('Cloudflare R2 n’est pas configuré.');
+  if (!isValidBackupFileName(fileName)) throw new Error('Nom de sauvegarde invalide.');
+
+  const target = path.join(appDataDir, `.restore-${randomUUID()}.dump`);
+  try {
+    const result = await createR2Client().send(new GetObjectCommand({
+      Bucket: process.env.R2_BUCKET,
+      Key: `backups/${fileName}`,
+    }));
+    if (!result.Body) throw new Error('Le téléchargement R2 ne contient pas de fichier.');
+    await pipeline(result.Body, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+    if (fs.statSync(target).size === 0) throw new Error('La sauvegarde téléchargée est vide.');
+    await execFileAsync('pg_restore', ['--list', target]);
+    await execFileAsync('pg_restore', databaseRestoreArgs(target));
+  } finally {
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+  }
 };
 
 const dbManagerRouter = express.Router();
@@ -484,17 +545,27 @@ const getDbManagerBackups = () => fileList(backupDir).filter((fileName) => (
   /\.dump$/i.test(fileName)
   && fs.lstatSync(path.join(backupDir, fileName)).isFile()
 ));
-const renderBackupForDbManager = (req, res, status = 200, error = null, notice = null) => {
+const renderBackupForDbManager = async (req, res, status = 200, error = null, notice = null) => {
   const session = resolveDatabaseManagerSession(req);
   if (!session) return res.redirect('/login');
   setPrivateNoCache(res);
   req.user = session.user;
   res.locals.user = session.user;
   const backups = getDbManagerBackups();
+  let remoteBackups = [];
+  let r2Error = null;
+  try {
+    remoteBackups = await listR2Backups();
+  } catch (listError) {
+    console.error('Cloudflare R2 backup listing failed:', listError.message);
+    r2Error = 'Impossible de lister les sauvegardes Cloudflare R2. Vérifiez la configuration et la connexion.';
+  }
   return res.status(status).render('backup', {
     backups,
     latestBackup: backups[0] || null,
-    r2Configured: false,
+    remoteBackups,
+    r2Error,
+    r2Configured,
     isDbManager: true,
     csrfToken: session.csrfToken,
     databaseStatus,
@@ -564,6 +635,34 @@ app.post('/backup/restore/:fileName', async (req, res, next) => {
       res,
       503,
       'La restauration a été exécutée, mais la base reste indisponible.',
+    );
+  }
+  return res.redirect('/backup?restored=1');
+});
+
+app.post('/backup/restore-cloud/:fileName', async (req, res, next) => {
+  if (!resolveDatabaseManagerSession(req)) return next();
+  if (!isValidDatabaseManagerCsrf(req, req.body.csrfToken)) {
+    return renderBackupForDbManager(req, res, 403, 'Requête refusée : le jeton de sécurité est invalide.');
+  }
+  const fileName = req.params.fileName;
+  if (!isValidBackupFileName(fileName)) {
+    return renderBackupForDbManager(req, res, 400, 'Nom de sauvegarde invalide.');
+  }
+  try {
+    await restoreR2Backup(fileName);
+  } catch (error) {
+    console.error('Cloudflare R2 backup restore failed:', error.message);
+    return renderBackupForDbManager(req, res, 500, 'La restauration de la sauvegarde Cloudflare R2 a échoué.');
+  }
+  try {
+    await initializeDatabaseWithStatus();
+  } catch {
+    return renderBackupForDbManager(
+      req,
+      res,
+      503,
+      'La sauvegarde R2 a été restaurée, mais la base reste indisponible.',
     );
   }
   return res.redirect('/backup?restored=1');
@@ -2170,12 +2269,22 @@ app.post('/import/confirm/:id', async (req, res) => {
   res.redirect('/import');
 });
 
-app.get('/backup', (req, res) => {
+app.get('/backup', async (req, res) => {
   const backups = fileList(backupDir).filter((file) => /\.dump$/i.test(file));
   const latestBackup = backups[0] || null;
+  let remoteBackups = [];
+  let r2Error = null;
+  try {
+    remoteBackups = await listR2Backups();
+  } catch (error) {
+    console.error('Cloudflare R2 backup listing failed:', error.message);
+    r2Error = 'Impossible de lister les sauvegardes Cloudflare R2. Vérifiez la configuration et la connexion.';
+  }
   res.render('backup', {
     backups,
     latestBackup,
+    remoteBackups,
+    r2Error,
     r2Configured,
     isDbManager: false,
     error: null,
@@ -2226,6 +2335,20 @@ app.post('/backup/restore/:fileName', async (req, res) => {
   }
 
   await execFileAsync('pg_restore', databaseRestoreArgs(source));
+  res.redirect('/backup');
+});
+
+app.post('/backup/restore-cloud/:fileName', async (req, res) => {
+  const fileName = req.params.fileName;
+  if (!isValidBackupFileName(fileName)) {
+    return res.status(400).send('Nom de sauvegarde invalide.');
+  }
+  try {
+    await restoreR2Backup(fileName);
+  } catch (error) {
+    console.error('Cloudflare R2 backup restore failed:', error.message);
+    return res.status(500).send('La restauration de la sauvegarde Cloudflare R2 a échoué.');
+  }
   res.redirect('/backup');
 });
 
