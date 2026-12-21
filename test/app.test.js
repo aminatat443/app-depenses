@@ -2334,6 +2334,7 @@ test('historical import backs up before one-time cleanup, filters dates and flag
       ['', 'Total', '', '', 15_000],
       ['Pension père', 180_000],
       ['Pape', 300_000],
+      ['Revenu nul', 0],
       ['', '', '', heading],
       ['', '', '', 'Type de dépenses', 'Montant'],
       ['', '', '', 'Facture WiFi', 15_000],

@@ -514,19 +514,32 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
         });
         classes.push('total');
       } else if (rowIndex < expenseHeaderIndex && rentIncomeSummaryIndex < 0) {
-        incomes.push({
-          title: leftLabel,
-          source: leftLabel,
-          categoryName: leftLabel,
-          amount: leftAmount,
-          monthKey,
-          date: null,
-          sheetName,
-          rowNumber: row.rowNumber,
-          valid: Boolean(monthKey),
-          issues: monthKey ? [] : ['Mois de rattachement absent du nom de la feuille.'],
-        });
-        classes.push('income');
+        if (leftAmount > 0) {
+          incomes.push({
+            title: leftLabel,
+            source: leftLabel,
+            categoryName: leftLabel,
+            amount: leftAmount,
+            monthKey,
+            date: null,
+            sheetName,
+            rowNumber: row.rowNumber,
+            valid: Boolean(monthKey),
+            issues: monthKey ? [] : ['Mois de rattachement absent du nom de la feuille.'],
+          });
+          classes.push('income');
+        } else {
+          totals.push({
+            label: leftLabel,
+            amount: leftAmount,
+            monthKey,
+            kind: 'zero-income',
+            sheetName,
+            rowNumber: row.rowNumber,
+            formulas: row.formulas,
+          });
+          classes.push('total');
+        }
       }
     }
 

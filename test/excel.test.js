@@ -215,14 +215,14 @@ test('parses the annual workbook layout with reversed tenant names and grouped e
     rentLabel,
     rentAmount,
     expenseHeader = ['Désignation', 'Montant'],
+    incomeRows = [['Pension père', 180_000], ['Pape', 300_000]],
   }) => [
     ['Loyers et paiements du mois de Décembre 2025'],
     ['NIVEAU', 'NOM ET PRÉNOM', '', 'TYPE DE LOGEMENT', 'NOMBRE DE PERSONNES', 'MONTANT À PAYER', 'STATUT DU PAIEMENT'],
     ['Rez-de-chaussée', 'Irene Bassene', '', 'Un magasin', 1, 15_000, rentStatus],
     ['', 'Total', '', '', 1, 15_000, ''],
     ['', '', '', '', '', rentLabel, rentAmount],
-    ['Pension père', 180_000],
-    ['Pape', 300_000],
+    ...incomeRows,
     ['Loyers de Décembre 2025 encaissés en Janvier', 15_000],
     ['Épargne pension père', 364_000],
     ['', '', '', 'DÉPENSES DU MOIS'],
@@ -250,10 +250,16 @@ test('parses the annual workbook layout with reversed tenant names and grouped e
         ['', '', '', '', 'Total général', '', 193_000],
       ],
     }),
+    Décembre: monthSheet({
+      rentLabel: 'Paiements reçus pour les loyers de Novembre',
+      rentAmount: 15_000,
+      expenseRows: [],
+      incomeRows: [['Pension père', 0], ['Pape', 0]],
+    }),
   }), categories);
 
   assert.equal(parsed.tenants.length, 1);
-  assert.equal(parsed.rentPayments.length, 2);
+  assert.equal(parsed.rentPayments.length, 3);
   assert.equal(parsed.rentPayments[1].valid, true);
   assert.equal(parsed.rentPayments[1].paidAmount, 10_000);
   assert.equal(parsed.incomes.length, 4);
@@ -261,7 +267,9 @@ test('parses the annual workbook layout with reversed tenant names and grouped e
   assert.equal(parsed.records.filter((row) => row.valid).length, 4);
   assert.equal(parsed.records.find((row) => row.title === 'Pain').categoryName, 'Alimentation');
   assert.equal(parsed.records.find((row) => row.title === 'Compte boutique').type, 'grocery');
-  assert.equal(parsed.totals.filter((row) => row.kind === 'rent-paid-total').length, 2);
+  assert.equal(parsed.totals.filter((row) => row.kind === 'rent-paid-total').length, 3);
+  assert.equal(parsed.totals.filter((row) => row.kind === 'zero-income').length, 2);
+  assert.ok(parsed.incomes.every((income) => income.amount > 0));
   assert.equal(parsed.ignoredRows.filter((row) => row.values).length, 0);
 });
 
