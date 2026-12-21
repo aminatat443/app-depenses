@@ -349,6 +349,24 @@ const databaseRestoreArgs = (source) => {
   return args;
 };
 
+const getAdministratorForDatabaseManager = async () => {
+  try {
+    await initialization;
+  } catch {
+    databaseStatus = 'unavailable';
+  }
+  await db.query('SELECT 1');
+  if (databaseStatus !== 'available') await initializeDatabaseWithStatus();
+  const administrator = await db.prepare(`
+    SELECT id, email, role FROM users
+    WHERE is_active = TRUE AND role = 'admin'
+    ORDER BY id
+    LIMIT 1
+  `).get();
+  databaseStatus = 'available';
+  return administrator;
+};
+
 const getLatestImportBatch = () => db.prepare('SELECT * FROM import_batches ORDER BY id DESC LIMIT 1').get();
 
 const hasInitialHistoricalImport = async () => Boolean(
@@ -545,12 +563,22 @@ const getDbManagerBackups = () => fileList(backupDir).filter((fileName) => (
   /\.dump$/i.test(fileName)
   && fs.lstatSync(path.join(backupDir, fileName)).isFile()
 ));
-const renderBackupForDbManager = async (req, res, status = 200, error = null, notice = null) => {
+const renderBackupForDbManager = async (
+  req,
+  res,
+  status = 200,
+  error = null,
+  notice = null,
+  administrator = null,
+) => {
   const session = resolveDatabaseManagerSession(req);
   if (!session) return res.redirect('/login');
   setPrivateNoCache(res);
-  req.user = session.user;
-  res.locals.user = session.user;
+  const user = administrator || session.user;
+  req.user = user;
+  res.locals.user = user;
+  res.locals.isDbManagerSession = Boolean(administrator);
+  res.locals.csrfToken = session.csrfToken;
   const backups = getDbManagerBackups();
   let remoteBackups = [];
   let r2Error = null;
@@ -567,6 +595,7 @@ const renderBackupForDbManager = async (req, res, status = 200, error = null, no
     r2Error,
     r2Configured,
     isDbManager: true,
+    allowBackupCreate: Boolean(administrator),
     csrfToken: session.csrfToken,
     databaseStatus,
     error,
@@ -585,15 +614,15 @@ dbManagerRouter.get('/login', (req, res) => res.redirect('/login'));
 dbManagerRouter.post('/login', (req, res) => res.redirect(303, '/login'));
 
 dbManagerRouter.get('/', requireDbManager, (req, res) => {
-  return res.redirect('/backup');
+  return res.redirect('/');
 });
 
 app.get('/backup', async (req, res, next) => {
   const managerSession = resolveDatabaseManagerSession(req);
   if (!managerSession) return next();
+  let administrator = null;
   try {
-    await db.query('SELECT 1');
-    databaseStatus = 'available';
+    administrator = await getAdministratorForDatabaseManager();
   } catch {
     databaseStatus = 'unavailable';
   }
@@ -603,6 +632,7 @@ app.get('/backup', async (req, res, next) => {
     200,
     null,
     req.query.restored === '1' ? 'La sauvegarde a été restaurée.' : null,
+    administrator,
   );
 });
 
@@ -637,7 +667,7 @@ app.post('/backup/restore/:fileName', async (req, res, next) => {
       'La restauration a été exécutée, mais la base reste indisponible.',
     );
   }
-  return res.redirect('/backup?restored=1');
+  return res.redirect('/');
 });
 
 app.post('/backup/restore-cloud/:fileName', async (req, res, next) => {
@@ -665,7 +695,7 @@ app.post('/backup/restore-cloud/:fileName', async (req, res, next) => {
       'La sauvegarde R2 a été restaurée, mais la base reste indisponible.',
     );
   }
-  return res.redirect('/backup?restored=1');
+  return res.redirect('/');
 });
 
 dbManagerRouter.post('/logout', requireDbManager, (req, res) => {
@@ -680,14 +710,27 @@ dbManagerRouter.post('/logout', requireDbManager, (req, res) => {
 dbManagerRouter.use((req, res) => res.status(404).send('Fonction de gestionnaire introuvable.'));
 app.use('/db-manager', dbManagerRouter);
 
-app.use((req, res, next) => {
-  if (resolveDatabaseManagerSession(req)) return res.redirect('/backup');
-  next();
+app.use(async (req, res, next) => {
+  const managerSession = resolveDatabaseManagerSession(req);
+  if (!managerSession) return next();
+  try {
+    const administrator = await getAdministratorForDatabaseManager();
+    if (!administrator) return res.redirect('/backup');
+    req.user = administrator;
+    req.dbManagerSession = managerSession;
+    res.locals.user = administrator;
+    res.locals.isDbManagerSession = true;
+    res.locals.csrfToken = managerSession.csrfToken;
+    return next();
+  } catch {
+    databaseStatus = 'unavailable';
+    return res.redirect('/backup');
+  }
 });
 
 app.get('/login', async (req, res) => {
   const next = safeRedirect(req.query.next);
-  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
+  if (resolveDatabaseManagerSession(req)) return res.redirect('/');
   try {
     const user = await resolveSession(req);
     if (user) return res.redirect(next);
@@ -729,7 +772,7 @@ app.post('/login', async (req, res) => {
     clearFailedLogins(ip);
     setSessionCookie(res, session.token);
     clearLoginChallengeCookie(res);
-    return res.redirect('/db-manager');
+    return res.redirect('/');
   }
 
   if (!hasValidChallenge) {
@@ -781,7 +824,8 @@ app.use(async (req, res, next) => {
 
 app.post('/logout', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, private');
-  await deleteSession(req);
+  if (req.dbManagerSession) deleteDatabaseManagerSession(req);
+  else await deleteSession(req);
   clearSessionCookie(res);
   res.redirect('/login?loggedOut=1');
 });
@@ -791,6 +835,7 @@ app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+  if (req.dbManagerSession && req.user) return next();
   try {
     const user = await resolveSession(req);
     if (!user) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);

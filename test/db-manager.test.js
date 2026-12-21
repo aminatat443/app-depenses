@@ -118,7 +118,7 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
 
   const authenticated = await login();
   assert.equal(authenticated.status, 302);
-  assert.equal(authenticated.headers.get('location'), '/db-manager');
+  assert.equal(authenticated.headers.get('location'), '/');
   managerCookie = authenticated.headers.get('set-cookie').split(';')[0];
 
   const legacyManagerHome = await fetch(`${baseUrl}/db-manager`, {
@@ -126,7 +126,7 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
     redirect: 'manual',
   });
   assert.equal(legacyManagerHome.status, 302);
-  assert.equal(legacyManagerHome.headers.get('location'), '/backup');
+  assert.equal(legacyManagerHome.headers.get('location'), '/');
 
   const diagnostics = await fetch(`${baseUrl}/backup`, {
     headers: { Cookie: managerCookie },
@@ -159,7 +159,7 @@ test('database manager accepts an eight-character password', async () => {
   try {
     const response = await login('recovery-user', '12345678');
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), '/db-manager');
+      assert.equal(response.headers.get('location'), '/');
   } finally {
     process.env.DB_MANAGER_PASSWORD_HASH = configuredHash;
   }
@@ -171,7 +171,7 @@ test('database manager username matching is case-insensitive', async () => {
   try {
     const response = await login('recovery-user', 'recovery-test-password');
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), '/db-manager');
+    assert.equal(response.headers.get('location'), '/');
   } finally {
     process.env.DB_MANAGER_USERNAME = configuredUsername;
   }
@@ -191,7 +191,7 @@ test('missing configuration produces an explicit refusal', async () => {
   }
 });
 
-test('recovery sessions cannot access ordinary administration routes', async () => {
+test('manager falls back to backups when PostgreSQL is unavailable', async () => {
   assert.ok(managerCookie);
   const backupPage = await fetch(`${baseUrl}/backup`, {
     headers: { Cookie: managerCookie },

@@ -524,6 +524,60 @@ test('administrator can change email and password after reauthentication', async
   }
 });
 
+test('database manager receives the administrator interface and rights when the database is available', async () => {
+  const server = await startServer();
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const originalUsername = process.env.DB_MANAGER_USERNAME;
+  const originalHash = process.env.DB_MANAGER_PASSWORD_HASH;
+
+  process.env.DB_MANAGER_USERNAME = 'manager@example.test';
+  process.env.DB_MANAGER_PASSWORD_HASH = await hashPassword('manager-password');
+  try {
+    const login = await loginFetch(baseUrl, {
+      identifier: 'manager@example.test',
+      password: 'manager-password',
+    }, { redirect: 'manual' });
+    assert.equal(login.status, 302);
+    assert.equal(login.headers.get('location'), '/');
+    const managerCookie = login.headers.get('set-cookie').split(';')[0];
+
+    const dashboard = await fetch(`${baseUrl}/`, {
+      headers: { Cookie: managerCookie },
+    });
+    assert.equal(dashboard.status, 200);
+    assert.match(await dashboard.text(), /Gestion des dépenses familiales/i);
+
+    const account = await fetch(`${baseUrl}/account`, {
+      headers: { Cookie: managerCookie },
+    });
+    assert.equal(account.status, 200);
+    assert.match(await account.text(), /Compte administrateur/);
+
+    const backups = await fetch(`${baseUrl}/backup`, {
+      headers: { Cookie: managerCookie },
+    });
+    assert.equal(backups.status, 200);
+    const backupHtml = await backups.text();
+    assert.match(backupHtml, /href="\/expenses"/);
+    assert.match(backupHtml, /data-modal-confirm="\/backup\/create"/);
+
+    const logout = await fetch(`${baseUrl}/logout`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie },
+      redirect: 'manual',
+    });
+    assert.equal(logout.status, 302);
+    assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
+  } finally {
+    if (originalUsername === undefined) delete process.env.DB_MANAGER_USERNAME;
+    else process.env.DB_MANAGER_USERNAME = originalUsername;
+    if (originalHash === undefined) delete process.env.DB_MANAGER_PASSWORD_HASH;
+    else process.env.DB_MANAGER_PASSWORD_HASH = originalHash;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('monthly revenues, exceptional income, rent and protected savings stay separate', async () => {
   const server = await startServer();
   const { port } = server.address();

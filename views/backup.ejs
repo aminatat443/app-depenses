@@ -6,7 +6,7 @@
 
 <section class="page-toolbar">
   <div><h2>Sauvegarde des données</h2><p><%= isDbManager ? 'Consultez les copies disponibles et restaurez-en une si nécessaire.' : 'Une copie locale peut être créée à tout moment.' %></p></div>
-  <% if (!isDbManager) { %>
+  <% if (!isDbManager || allowBackupCreate) { %>
     <button class="button button-primary" type="button" data-modal-confirm="/backup/create" data-modal-title="Créer une sauvegarde ?" data-modal-message="Une copie de la base sera enregistrée dans le dossier des sauvegardes." data-modal-submit="Créer la sauvegarde"><span aria-hidden="true">＋</span> Créer une sauvegarde</button>
   <% } %>
 </section>

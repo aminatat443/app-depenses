@@ -31,9 +31,11 @@ correspondant à l’utilisateur du système suffisent.
 
 Le compte distinct de gestionnaire est authentifié sans consulter PostgreSQL et
 n’est jamais créé dans la base. Utilisez le formulaire unique `/login` avec
-`DB_MANAGER_USERNAME` et le mot de passe correspondant pour accéder uniquement
-au diagnostic et à la restauration des fichiers `.dump` locaux. Il ne donne pas
-accès aux fonctions habituelles de l’application.
+`DB_MANAGER_USERNAME` et le mot de passe correspondant. Si PostgreSQL est
+disponible, il ouvre la même interface et les mêmes droits que le compte
+administrateur existant. Si la base est indisponible, il reste possible
+d’accéder à la page Sauvegardes pour restaurer une copie locale ou Cloudflare R2.
+Le compte gestionnaire reste configuré hors base de données.
 
 Configurez `DB_MANAGER_USERNAME` et `DB_MANAGER_PASSWORD_HASH` dans `.env`.
 Pour générer le hash scrypt du mot de passe sans l’afficher pendant la saisie :
