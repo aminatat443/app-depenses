@@ -27,13 +27,15 @@
   const importableCount = records.filter((row) => row.valid && !row.duplicateSource).length
     + tenantRows.filter((row) => row.valid).length
     + rentRows.filter((row) => row.valid && !row.duplicateSource).length
-    + incomeRows.filter((row) => row.valid && !row.duplicateSource).length
+    + incomeRows.filter((row) => row.valid && Number(row.amount) > 0 && !row.duplicateSource).length
     + savingsRows.filter((row) => row.valid && !row.duplicateSource).length;
   const rawRows = ignoredRows.filter((row) => row.values);
   const fileDuplicateCount = records.filter((row) => row.duplicateSource === 'fichier').length;
   const sourceLineCount = classifiedLineRows.filter((row) => row.classification !== 'blank').length;
   const invalidRentCount = rentRows.filter((row) => !row.valid).length;
-  const invalidIncomeCount = incomeRows.filter((row) => !row.valid).length;
+  const invalidIncomeCount = incomeRows.filter((row) => (
+    !row.valid || !Number.isFinite(Number(row.amount)) || Number(row.amount) < 0
+  )).length;
   const invalidSavingsCount = savingsRows.filter((row) => !row.valid).length;
   const mismatchedExpenseTotals = totalRows.filter((row) => row.kind === 'expense-total' && row.mismatch);
   const categoryCounts = [

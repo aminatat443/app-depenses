@@ -1765,7 +1765,7 @@ app.get('/import', async (req, res) => {
       groceryCount: records.filter((row) => row.valid && !row.duplicateSource && row.type === 'grocery').length,
       tenantCount: (payload.tenants || []).filter((row) => row.valid).length,
       rentPaymentCount: (payload.rentPayments || []).filter((row) => row.valid && !row.duplicateSource).length,
-      incomeCount: (payload.incomes || []).filter((row) => row.valid && !row.duplicateSource).length,
+      incomeCount: (payload.incomes || []).filter((row) => row.valid && row.amount > 0 && !row.duplicateSource).length,
       savingsCount: (payload.savings || []).filter((row) => row.valid && !row.duplicateSource).length,
       totalCount: (payload.totals || []).length,
       recognizedCount: (payload.classifiedRows || []).filter((row) => row.classification !== 'blank').length,
@@ -1834,9 +1834,12 @@ app.get('/import/preview/:id', async (req, res) => {
   const payload = JSON.parse(previewBatch.rows_json || '{}');
   const records = payload.records || [];
   const duplicates = records.filter((row) => row.duplicateSource);
+  const sourceIncomes = payload.incomes || [];
+  const zeroIncomeRows = sourceIncomes.filter((row) => row.valid && Number(row.amount) === 0);
+  const incomes = sourceIncomes.filter((row) => Number(row.amount) !== 0);
   const validCount = records.filter((row) => row.valid).length
     + (payload.tenants || []).filter((row) => row.valid).length
-    + (payload.incomes || []).filter((row) => row.valid).length
+    + incomes.filter((row) => row.valid && Number(row.amount) > 0).length
     + (payload.savings || []).filter((row) => row.valid).length;
   const reinitializeAvailable = !await hasInitialHistoricalImport() && validCount > 0;
   const monthly = payload.monthly || summarizeRecords(records);
@@ -1848,9 +1851,20 @@ app.get('/import/preview/:id', async (req, res) => {
     monthly,
     tenants: payload.tenants || [],
     rentPayments: payload.rentPayments || [],
-    incomes: payload.incomes || [],
+    incomes,
     savings: payload.savings || [],
-    totals: payload.totals || [],
+    totals: [
+      ...(payload.totals || []),
+      ...zeroIncomeRows.map((income) => ({
+        label: income.title,
+        amount: 0,
+        monthKey: income.monthKey,
+        kind: 'zero-income',
+        sheetName: income.sheetName,
+        rowNumber: income.rowNumber,
+        formulas: [],
+      })),
+    ],
     classifiedRows: payload.classifiedRows || [],
     periodWarnings: payload.periodWarnings || [],
     excludedRows: payload.excludedRows || [],
@@ -1981,13 +1995,18 @@ app.post('/import/confirm/:id', async (req, res) => {
   const sourceRecords = (payload.records || []).filter((row) => row.valid);
   const tenants = (payload.tenants || []).filter((row) => row.valid);
   const rentPayments = (payload.rentPayments || []).filter((row) => row.valid);
-  const incomes = (payload.incomes || []).filter((row) => row.valid);
+  const sourceIncomes = payload.incomes || [];
+  const zeroIncomeRows = sourceIncomes.filter((row) => row.valid && Number(row.amount) === 0);
+  const invalidIncomeRows = sourceIncomes.filter((row) => (
+    !row.valid || !Number.isFinite(Number(row.amount)) || Number(row.amount) < 0
+  ));
+  const incomes = sourceIncomes.filter((row) => row.valid && Number(row.amount) > 0);
   const savings = (payload.savings || []).filter((row) => row.valid);
   const invalidTenantCount = (payload.tenants || []).filter((row) => !row.valid).length;
   const invalidSavingsCount = (payload.savings || []).filter((row) => !row.valid).length;
   const unrecognizedRows = (payload.ignoredRows || []).filter((row) => row.values);
-  if (unrecognizedRows.length || invalidTenantCount || invalidSavingsCount) {
-    return res.status(400).send('Importation bloquée : des lignes non reconnues ou des locataires incomplets doivent être examinés avant validation.');
+  if (unrecognizedRows.length || invalidTenantCount || invalidSavingsCount || invalidIncomeRows.length) {
+    return res.status(400).send('Importation bloquée : des lignes non reconnues, un revenu invalide ou des locataires incomplets doivent être examinés avant validation.');
   }
   const unresolvedBoutiqueSummaries = (payload.summaryLines || [])
     .filter((summary) => summary.unresolved || summary.mismatch);
@@ -2319,17 +2338,31 @@ app.post('/import/confirm/:id', async (req, res) => {
       }
     });
 
+    const importTotals = [
+      ...(payload.totals || []),
+      ...zeroIncomeRows.map((income) => ({
+        label: income.title,
+        amount: 0,
+        monthKey: income.monthKey,
+        kind: 'zero-income',
+        sheetName: income.sheetName,
+        rowNumber: income.rowNumber,
+        formulas: [],
+      })),
+    ];
     if (reinitialize) {
       await db.prepare(`
         INSERT INTO import_batches (file_name, rows_json, status) VALUES (?, ?, 'imported')
-      `).run(previewBatch.file_name, JSON.stringify({ ...payload, records, backup: backup.fileName }));
+      `).run(previewBatch.file_name, JSON.stringify({
+        ...payload, records, incomes, totals: importTotals, backup: backup.fileName,
+      }));
       await db.prepare(`
         INSERT INTO settings (key, value) VALUES ('historical_2026_reinitialized', ?)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
       `).run(new Date().toISOString());
     } else {
       await db.prepare('UPDATE import_batches SET rows_json = ?, status = ? WHERE id = ?')
-        .run(JSON.stringify({ ...payload, records }), 'imported', previewBatch.id);
+        .run(JSON.stringify({ ...payload, records, incomes, totals: importTotals }), 'imported', previewBatch.id);
     }
   });
 

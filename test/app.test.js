@@ -2359,12 +2359,33 @@ test('historical import backs up before one-time cleanup, filters dates and flag
     });
     assert.equal(householdUpload.status, 302);
     const householdPreviewPath = householdUpload.headers.get('location');
+    const householdBatchId = householdPreviewPath.split('/').at(-1);
+    const savedHouseholdBatch = await db.prepare(
+      'SELECT rows_json FROM import_batches WHERE id = ?',
+    ).get(householdBatchId);
+    const savedHouseholdPayload = JSON.parse(savedHouseholdBatch.rows_json);
+    savedHouseholdPayload.incomes.push({
+      title: 'Revenu nul déjà prévisualisé',
+      source: 'Revenu nul déjà prévisualisé',
+      categoryName: 'Revenu nul déjà prévisualisé',
+      amount: 0,
+      monthKey: '2026-01',
+      date: null,
+      sheetName: 'Janvier',
+      rowNumber: 25,
+      valid: true,
+      issues: [],
+      duplicateSource: null,
+    });
+    await db.prepare('UPDATE import_batches SET rows_json = ? WHERE id = ?')
+      .run(JSON.stringify(savedHouseholdPayload), householdBatchId);
     const householdPreview = await authedFetch(`${baseUrl}${householdPreviewPath}`);
     const householdPreviewHtml = await householdPreview.text();
     assert.match(householdPreviewHtml, /Locataires détectés/);
     assert.match(householdPreviewHtml, /Statuts de loyers détectés/);
     assert.match(householdPreviewHtml, /Recettes détectées/);
     assert.match(householdPreviewHtml, /Soldes d’épargne observés/);
+    assert.match(householdPreviewHtml, /Revenu nul déjà prévisualisé/);
 
     const householdImport = await authedFetch(
       `${baseUrl}/import/confirm/${householdPreviewPath.split('/').at(-1)}`,
