@@ -18,9 +18,17 @@ npm start
 ```
 
 Le site est ensuite disponible sur http://localhost:3000.
-Avant `npm run create-admin`, renseignez `ADMIN_EMAIL` et un mot de passe d’au
-moins 8 caractères dans `.env`. Le compte administrateur doit être créé avant
-la première connexion.
+Avant `npm run create-admin`, renseignez `ADMIN_EMAIL` et un mot de passe de 8
+à 128 caractères dans `.env`. Le compte administrateur doit être créé avant la
+première connexion.
+
+Sur Render sans Shell ni commande de pré-déploiement payante, définissez
+temporairement `ADMIN_EMAIL` et `ADMIN_PASSWORD` dans les variables du service,
+puis utilisez comme **Start Command** `npm run bootstrap-admin && npm start`.
+Au premier démarrage, le script crée un compte uniquement si la table des
+utilisateurs est vide ; les démarrages suivants ne modifient jamais un compte
+existant. Après confirmation dans les logs, retirez les deux variables
+`ADMIN_EMAIL` et `ADMIN_PASSWORD` ; la commande de démarrage peut rester en place.
 
 La connexion utilise `DATABASE_URL` ou les variables `PGHOST`, `PGPORT`,
 `PGDATABASE`, `PGUSER` et `PGPASSWORD`. Pour un serveur local avec
