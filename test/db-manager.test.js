@@ -1,0 +1,193 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-depenses-db-manager-test-'));
+const appDataDir = path.join(testDataDir, 'data');
+const fakeBinDir = path.join(testDataDir, 'bin');
+const restoreMarker = path.join(testDataDir, 'restore-args.json');
+process.env.DATABASE_URL = '';
+process.env.PGHOST = '127.0.0.1';
+process.env.PGPORT = '1';
+process.env.PGCONNECT_TIMEOUT = '200';
+process.env.PGDATABASE = 'unavailable_db_manager_test';
+process.env.PGUSER = 'test';
+process.env.APP_DATA_DIR = appDataDir;
+process.env.RESTORE_MARKER = restoreMarker;
+
+const { hashPassword, SESSION_COOKIE } = require('../src/auth');
+let app;
+let db;
+let server;
+let baseUrl;
+let managerCookie;
+let managerCsrfToken;
+const backupName = 'recovery-test.dump';
+
+test.before(async () => {
+  process.env.DB_MANAGER_USERNAME = 'recovery-user';
+  process.env.DB_MANAGER_PASSWORD_HASH = await hashPassword('recovery-test-password');
+
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+  const fakePgRestore = path.join(fakeBinDir, 'pg_restore');
+  fs.writeFileSync(fakePgRestore, [
+    '#!/usr/bin/env node',
+    "require('node:fs').writeFileSync(process.env.RESTORE_MARKER, JSON.stringify(process.argv.slice(2)));",
+    '',
+  ].join('\n'));
+  fs.chmodSync(fakePgRestore, 0o755);
+  process.env.PATH = `${fakeBinDir}${path.delimiter}${process.env.PATH}`;
+
+  ({ app, db } = require('../src/app'));
+  server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  await assert.rejects(require('../src/app').initialization);
+  fs.mkdirSync(path.join(appDataDir, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(appDataDir, 'backups', backupName), 'test dump');
+});
+
+test.after(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  if (db) await db.close();
+  fs.rmSync(testDataDir, { recursive: true, force: true });
+});
+
+async function getLoginChallenge() {
+  const response = await fetch(`${baseUrl}/db-manager/login`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const challenge = html.match(/name="challenge" value="([^"]+)"/)?.[1];
+  assert.ok(challenge);
+  const cookie = response.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie?.startsWith('db_manager_login_challenge='));
+  return { challenge, cookie };
+}
+
+async function login(username = 'recovery-user', password = 'recovery-test-password') {
+  const loginChallenge = await getLoginChallenge();
+  const response = await fetch(`${baseUrl}/db-manager/login`, {
+    method: 'POST',
+    headers: {
+      Cookie: loginChallenge.cookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      challenge: loginChallenge.challenge,
+      username,
+      password,
+    }),
+    redirect: 'manual',
+  });
+  return response;
+}
+
+test('emergency login and diagnostics work while PostgreSQL is unavailable', async () => {
+  const response = await fetch(`${baseUrl}/db-manager/login`);
+  assert.equal(response.status, 200);
+
+  const ordinaryLogin = await fetch(`${baseUrl}/login`);
+  assert.equal(ordinaryLogin.status, 503);
+  assert.match(await ordinaryLogin.text(), /\/db-manager\/login/);
+
+  const authenticated = await login();
+  assert.equal(authenticated.status, 302);
+  assert.equal(authenticated.headers.get('location'), '/db-manager');
+  managerCookie = authenticated.headers.get('set-cookie').split(';')[0];
+
+  const diagnostics = await fetch(`${baseUrl}/db-manager`, {
+    headers: { Cookie: managerCookie },
+  });
+  assert.equal(diagnostics.status, 200);
+  const html = await diagnostics.text();
+  assert.match(html, /Base de données indisponible/);
+  assert.match(html, new RegExp(backupName));
+  managerCsrfToken = html.match(/name="csrfToken" value="([^"]+)"/)?.[1];
+  assert.ok(managerCsrfToken);
+});
+
+test('incorrect credentials are rejected without creating a session', async () => {
+  const response = await login('recovery-user', 'incorrect-password');
+  assert.equal(response.status, 401);
+  const html = await response.text();
+  assert.match(html, /Identifiant ou mot de passe incorrect/);
+  assert.doesNotMatch(html, /incorrect-password/);
+  assert.doesNotMatch(response.headers.get('set-cookie'), new RegExp(`^${SESSION_COOKIE}=`));
+});
+
+test('database manager accepts an eight-character password', async () => {
+  const configuredHash = process.env.DB_MANAGER_PASSWORD_HASH;
+  process.env.DB_MANAGER_PASSWORD_HASH = await hashPassword('12345678');
+  try {
+    const response = await login('recovery-user', '12345678');
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/db-manager');
+  } finally {
+    process.env.DB_MANAGER_PASSWORD_HASH = configuredHash;
+  }
+});
+
+test('missing configuration produces an explicit refusal', async () => {
+  const configuredHash = process.env.DB_MANAGER_PASSWORD_HASH;
+  try {
+    for (const invalidHash of ['', 'not-a-scrypt-hash']) {
+      process.env.DB_MANAGER_PASSWORD_HASH = invalidHash;
+      const response = await fetch(`${baseUrl}/db-manager/login`);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /DB_MANAGER_USERNAME et DB_MANAGER_PASSWORD_HASH/);
+    }
+  } finally {
+    process.env.DB_MANAGER_PASSWORD_HASH = configuredHash;
+  }
+});
+
+test('recovery sessions cannot access ordinary administration routes', async () => {
+  assert.ok(managerCookie);
+  for (const route of ['/', '/account', '/backup']) {
+    const response = await fetch(`${baseUrl}${route}`, {
+      headers: { Cookie: managerCookie },
+      redirect: 'manual',
+    });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/db-manager');
+  }
+});
+
+test('restore requires the session CSRF token and invokes pg_restore', async () => {
+  assert.ok(managerCookie);
+  const withoutToken = await fetch(`${baseUrl}/db-manager/restore/${backupName}`, {
+    method: 'POST',
+    headers: {
+      Cookie: managerCookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: '',
+    redirect: 'manual',
+  });
+  assert.equal(withoutToken.status, 403);
+  assert.equal(fs.existsSync(restoreMarker), false);
+
+  const restore = await fetch(`${baseUrl}/db-manager/restore/${backupName}`, {
+    method: 'POST',
+    headers: {
+      Cookie: managerCookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({ csrfToken: managerCsrfToken }),
+    redirect: 'manual',
+  });
+  assert.equal(restore.status, 503);
+  assert.match(await restore.text(), /restauration a réussi/i);
+  const restoreArgs = JSON.parse(fs.readFileSync(restoreMarker, 'utf8'));
+  assert.ok(restoreArgs.includes(path.join(appDataDir, 'backups', backupName)));
+});
+
+test('unknown account paths do not expose application routes', async () => {
+  const response = await fetch(`${baseUrl}/db-manager/users`, {
+    headers: { Cookie: managerCookie },
+    redirect: 'manual',
+  });
+  assert.equal(response.status, 404);
+});

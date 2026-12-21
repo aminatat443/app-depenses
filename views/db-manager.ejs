@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#fafafa" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Diagnostic et restauration · Maison</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="login-page">
+    <main class="login-card" style="width: min(100% - 32px, 760px)">
+      <a class="brand login-brand" href="/db-manager" aria-label="Maison, diagnostic de la base de données">
+        <span class="brand-mark">M</span>
+        <span class="brand-copy"><strong>Maison</strong><small>GESTIONNAIRE DE BASE</small></span>
+      </a>
+      <span class="eyebrow">DIAGNOSTIC ET RESTAURATION UNIQUEMENT</span>
+      <h1>État de la base de données</h1>
+      <p class="login-description" role="status">
+        <% if (databaseStatus === 'available') { %>
+          Base de données disponible.
+        <% } else if (databaseStatus === 'checking') { %>
+          Vérification de la connexion en cours.
+        <% } else { %>
+          Base de données indisponible.
+        <% } %>
+      </p>
+      <% if (notice) { %><div class="login-notice" role="status"><%= notice %></div><% } %>
+
+      <section class="panel-card">
+        <div class="panel-header">
+          <div><h2>Sauvegardes locales</h2><p>Choisissez une copie vérifiée à restaurer.</p></div>
+        </div>
+        <% if (backups.length) { %>
+          <div class="table-wrap">
+            <table class="transactions-table">
+              <thead><tr><th>FICHIER</th><th>ACTION</th></tr></thead>
+              <tbody>
+                <% backups.forEach((backup) => { %>
+                  <tr>
+                    <td><strong><%= backup %></strong></td>
+                    <td>
+                      <form method="POST" action="/db-manager/restore/<%= encodeURIComponent(backup) %>"
+                        onsubmit="return confirm('La base de données actuelle sera remplacée par cette sauvegarde. Continuer ?')">
+                        <input type="hidden" name="csrfToken" value="<%= csrfToken %>" />
+                        <button class="button button-primary" type="submit">Restaurer</button>
+                      </form>
+                    </td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+          </div>
+        <% } else { %>
+          <p>Aucune sauvegarde locale .dump n’est disponible.</p>
+        <% } %>
+      </section>
+
+      <form method="POST" action="/db-manager/logout" style="margin-top: 20px">
+        <input type="hidden" name="csrfToken" value="<%= csrfToken %>" />
+        <button class="button" type="submit">Se déconnecter</button>
+      </form>
+    </main>
+  </body>
+</html>

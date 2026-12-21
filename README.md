@@ -19,13 +19,35 @@ npm start
 
 Le site est ensuite disponible sur http://localhost:3000.
 Avant `npm run create-admin`, renseignez `ADMIN_EMAIL` et un mot de passe d’au
-moins 12 caractères dans `.env`. Le compte administrateur doit être créé avant
+moins 8 caractères dans `.env`. Le compte administrateur doit être créé avant
 la première connexion.
 
 La connexion utilise `DATABASE_URL` ou les variables `PGHOST`, `PGPORT`,
 `PGDATABASE`, `PGUSER` et `PGPASSWORD`. Pour un serveur local avec
 authentification par socket, `PGHOST=/var/run/postgresql` et un rôle PostgreSQL
 correspondant à l’utilisateur du système suffisent.
+
+## Gestionnaire de base de données de secours
+
+Le compte distinct de gestionnaire est authentifié sans consulter PostgreSQL et
+n’est jamais créé dans la base. Il est limité au diagnostic et à la restauration
+des fichiers `.dump` locaux, sur `/db-manager/login`. Il ne donne pas accès aux
+fonctions habituelles de l’application.
+
+Configurez `DB_MANAGER_USERNAME` et `DB_MANAGER_PASSWORD_HASH` dans `.env`.
+Pour générer le hash scrypt du mot de passe sans l’afficher pendant la saisie :
+
+```bash
+npm run hash-db-manager-password
+```
+
+Copiez le hash affiché dans `DB_MANAGER_PASSWORD_HASH` et choisissez un
+identifiant dans `DB_MANAGER_USERNAME`. Le générateur exige un mot de passe
+d’au moins 8 caractères. Gardez `.env` confidentiel et hors du
+contrôle de version. Pour renouveler le secret, générez un nouveau hash,
+remplacez sa valeur dans `.env` puis redémarrez l’application ; les sessions
+de secours existantes seront invalidées. Si l’une des variables est absente ou
+invalide, la connexion de secours est refusée avec un message explicite.
 
 ## Fonctionnalités
 

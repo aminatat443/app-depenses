@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#fafafa" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Gestionnaire de base de données · Maison</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="login-page">
+    <main class="login-card">
+      <a class="brand login-brand" href="/db-manager/login" aria-label="Maison, gestion de la base de données">
+        <span class="brand-mark">M</span>
+        <span class="brand-copy"><strong>Maison</strong><small>RÉCUPÉRATION DE LA BASE</small></span>
+      </a>
+      <span class="eyebrow">ACCÈS DE SECOURS</span>
+      <h1>Gestionnaire de base</h1>
+      <p class="login-description">Accès limité au diagnostic et à la restauration des sauvegardes locales.</p>
+      <% if (error) { %><div class="page-alert login-error" role="alert"><%= error %></div><% } %>
+      <form method="POST" action="/db-manager/login" class="login-form">
+        <input type="hidden" name="challenge" value="<%= challenge %>" />
+        <label for="db-manager-username">Identifiant</label>
+        <input id="db-manager-username" type="text" name="username" autocomplete="username"
+          autocapitalize="none" spellcheck="false" required />
+        <label for="db-manager-password">Mot de passe</label>
+        <input id="db-manager-password" type="password" name="password" autocomplete="current-password" required />
+        <button class="button button-primary login-submit" type="submit">Se connecter</button>
+      </form>
+      <p class="login-footnote">Ce compte n’accède pas aux fonctions habituelles d’administration.</p>
+    </main>
+  </body>
+</html>

@@ -7,6 +7,7 @@
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
     "create-admin": "node scripts/create-admin.js",
+    "hash-db-manager-password": "node scripts/hash-db-manager-password.js",
     "migrate:sqlite": "node src/migrate-sqlite-to-postgres.js",
     "test": "node --test"
   },

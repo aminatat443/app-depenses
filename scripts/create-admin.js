@@ -5,8 +5,8 @@ const { hashPassword } = require('../src/auth');
 async function createAdmin() {
   const email = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = String(process.env.ADMIN_PASSWORD || '');
-  if (!email || !email.includes('@') || password.length < 12) {
-    throw new Error('Définissez ADMIN_EMAIL et un ADMIN_PASSWORD d’au moins 12 caractères.');
+  if (!email || !email.includes('@') || password.length < 8) {
+    throw new Error('Définissez ADMIN_EMAIL et un ADMIN_PASSWORD d’au moins 8 caractères.');
   }
 
   await initializeDatabase();

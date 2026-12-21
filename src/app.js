@@ -14,11 +14,19 @@ const { router: financeRouter, getMonthlyFinance, writeAudit } = require('./fina
 const {
   clearFailedLogins,
   clearSessionCookie,
+  consumeDatabaseManagerLoginChallenge,
   createSession,
+  createDatabaseManagerLoginChallenge,
+  createDatabaseManagerSession,
+  databaseManagerConfiguration,
+  databaseManagerLoginChallengeCookie,
+  deleteDatabaseManagerSession,
   deleteSession,
   hashPassword,
+  isValidDatabaseManagerCsrf,
   loginIsLimited,
   noteFailedLogin,
+  resolveDatabaseManagerSession,
   resolveSession,
   safeRedirect,
   setSessionCookie,
@@ -100,7 +108,23 @@ const ensureStorageDirectories = () => {
   });
 };
 
-const initialization = initializeDatabase();
+let databaseStatus = 'checking';
+let initialization;
+const initializeDatabaseWithStatus = () => {
+  databaseStatus = 'checking';
+  const currentInitialization = initializeDatabase();
+  initialization = currentInitialization;
+  currentInitialization.then(
+    () => {
+      if (initialization === currentInitialization) databaseStatus = 'available';
+    },
+    () => {
+      if (initialization === currentInitialization) databaseStatus = 'unavailable';
+    },
+  );
+  return currentInitialization;
+};
+initializeDatabaseWithStatus();
 ensureStorageDirectories();
 
 const formatCurrency = (value) => {
@@ -306,6 +330,19 @@ const fileList = (directory) => {
     .sort((a, b) => fs.statSync(path.join(directory, b)).mtimeMs - fs.statSync(path.join(directory, a)).mtimeMs);
 };
 
+const databaseRestoreArgs = (source) => {
+  const args = ['--clean', '--if-exists', '--no-owner'];
+  if (process.env.DATABASE_URL) args.push('--dbname', process.env.DATABASE_URL);
+  else {
+    args.push('--host', process.env.PGHOST || '/var/run/postgresql');
+    if (process.env.PGPORT) args.push('--port', process.env.PGPORT);
+    args.push('--username', process.env.PGUSER || process.env.USER);
+    args.push('--dbname', process.env.PGDATABASE || 'app_depenses');
+  }
+  args.push(source);
+  return args;
+};
+
 const getLatestImportBatch = () => db.prepare('SELECT * FROM import_batches ORDER BY id DESC LIMIT 1').get();
 
 const hasInitialHistoricalImport = async () => Boolean(
@@ -409,12 +446,156 @@ const uploadBackupToR2 = async (filePath, fileName) => {
   return `https://${process.env.R2_BUCKET}.r2.cloudflarestorage.com/backups/${fileName}`;
 };
 
+const dbManagerRouter = express.Router();
+const dbManagerConfigError = 'Configuration du gestionnaire de base de données absente ou invalide. Renseignez DB_MANAGER_USERNAME et DB_MANAGER_PASSWORD_HASH dans .env.';
+const setPrivateNoCache = (res) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+};
+const renderDbManagerLogin = (req, res, error = null, status = 200) => {
+  setPrivateNoCache(res);
+  const challenge = createDatabaseManagerLoginChallenge();
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `db_manager_login_challenge=${challenge}; Path=/db-manager/login; HttpOnly; SameSite=Strict; Max-Age=600${secure}`,
+  );
+  return res.status(status).render('db-manager-login', {
+    error: error || (!databaseManagerConfiguration() ? dbManagerConfigError : null),
+    challenge,
+  });
+};
+const getDbManagerBackups = () => fileList(backupDir).filter((fileName) => (
+  /\.dump$/i.test(fileName)
+  && fs.lstatSync(path.join(backupDir, fileName)).isFile()
+));
+const renderDbManager = (req, res, status = 200, notice = null) => {
+  setPrivateNoCache(res);
+  return res.status(status).render('db-manager', {
+    backups: getDbManagerBackups(),
+    databaseStatus,
+    csrfToken: req.dbManagerSession.csrfToken,
+    notice,
+  });
+};
+const requireDbManager = (req, res, next) => {
+  const session = resolveDatabaseManagerSession(req);
+  if (!session) return res.redirect('/db-manager/login');
+  req.dbManagerSession = session;
+  req.user = session.user;
+  next();
+};
+
+dbManagerRouter.get('/login', (req, res) => {
+  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
+  return renderDbManagerLogin(req, res);
+});
+
+dbManagerRouter.post('/login', async (req, res) => {
+  setPrivateNoCache(res);
+  if (!consumeDatabaseManagerLoginChallenge(
+    req.body.challenge,
+    databaseManagerLoginChallengeCookie(req),
+  )) {
+    return renderDbManagerLogin(req, res, 'Formulaire expiré. Rechargez la page et réessayez.', 403);
+  }
+  const configuration = databaseManagerConfiguration();
+  if (!configuration) return renderDbManagerLogin(req, res, dbManagerConfigError, 503);
+
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const rateLimitKey = `db-manager:${ip}`;
+  if (loginIsLimited(rateLimitKey)) {
+    return renderDbManagerLogin(req, res, 'Trop de tentatives. Réessayez dans 15 minutes.', 429);
+  }
+  const username = String(req.body.username || '').trim();
+  const password = String(req.body.password || '');
+  const valid = username === configuration.username
+    && password.length >= 8
+    && password.length <= 1024
+    && await verifyPassword(password, configuration.passwordHash);
+  if (!valid) {
+    noteFailedLogin(rateLimitKey);
+    return renderDbManagerLogin(req, res, 'Identifiant ou mot de passe incorrect.', 401);
+  }
+
+  const session = createDatabaseManagerSession();
+  if (!session) return renderDbManagerLogin(req, res, dbManagerConfigError, 503);
+  clearFailedLogins(rateLimitKey);
+  setSessionCookie(res, session.token);
+  return res.redirect('/db-manager');
+});
+
+dbManagerRouter.get('/', requireDbManager, async (req, res) => {
+  try {
+    await db.query('SELECT 1');
+    databaseStatus = 'available';
+  } catch {
+    databaseStatus = 'unavailable';
+  }
+  const notice = req.query.restored === '1' ? 'La sauvegarde a été restaurée.' : null;
+  return renderDbManager(req, res, 200, notice);
+});
+
+dbManagerRouter.post('/restore/:fileName', requireDbManager, async (req, res) => {
+  if (!isValidDatabaseManagerCsrf(req, req.body.csrfToken)) {
+    return renderDbManager(req, res, 403, 'Requête refusée : le jeton de sécurité est invalide.');
+  }
+  const fileName = req.params.fileName;
+  if (path.basename(fileName) !== fileName || !/\.dump$/i.test(fileName)) {
+    return renderDbManager(req, res, 400, 'Nom de sauvegarde invalide.');
+  }
+  const source = path.join(backupDir, fileName);
+  if (!fs.existsSync(source) || !fs.lstatSync(source).isFile()) {
+    return renderDbManager(req, res, 404, 'Sauvegarde introuvable.');
+  }
+
+  try {
+    await execFileAsync('pg_restore', databaseRestoreArgs(source));
+  } catch {
+    return renderDbManager(req, res, 500, 'La restauration a échoué. Vérifiez la configuration et les journaux PostgreSQL.');
+  }
+
+  try {
+    await initializeDatabaseWithStatus();
+  } catch {
+    return renderDbManager(
+      req,
+      res,
+      503,
+      'La commande de restauration a réussi, mais l’application ne peut toujours pas initialiser la base.',
+    );
+  }
+  return res.redirect('/db-manager?restored=1');
+});
+
+dbManagerRouter.post('/logout', requireDbManager, (req, res) => {
+  if (!isValidDatabaseManagerCsrf(req, req.body.csrfToken)) {
+    return renderDbManager(req, res, 403, 'Requête refusée : le jeton de sécurité est invalide.');
+  }
+  deleteDatabaseManagerSession(req);
+  clearSessionCookie(res);
+  return res.redirect('/db-manager/login');
+});
+
+dbManagerRouter.use((req, res) => res.status(404).send('Fonction de gestionnaire introuvable.'));
+app.use('/db-manager', dbManagerRouter);
+
+app.use((req, res, next) => {
+  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
+  next();
+});
+
 app.use(async (req, res, next) => {
   try {
     await initialization;
   } catch (error) {
     console.error('PostgreSQL initialization failed:', error.message);
-    return res.status(500).send('La base de données PostgreSQL est indisponible.');
+    return res.status(503).type('html').send(
+      '<!doctype html><html lang="fr"><meta charset="utf-8"><title>Base indisponible</title>'
+      + '<p>La base de données PostgreSQL est indisponible.</p>'
+      + '<p><a href="/db-manager/login">Ouvrir l’accès de secours au diagnostic et à la restauration</a></p></html>',
+    );
   }
   res.locals.formatCurrency = formatCurrency;
   res.locals.formatDate = formatDate;
@@ -557,8 +738,8 @@ app.post('/account/password', async (req, res) => {
     notice: null,
   });
 
-  if (newPassword.length < 12 || newPassword.length > 128) {
-    return renderError('Le nouveau mot de passe doit contenir entre 12 et 128 caractères.');
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return renderError('Le nouveau mot de passe doit contenir entre 8 et 128 caractères.');
   }
   if (newPassword !== confirmation) {
     return renderError('La confirmation du nouveau mot de passe ne correspond pas.');
@@ -2007,16 +2188,7 @@ app.post('/backup/restore/:fileName', async (req, res) => {
     return res.status(404).send('Sauvegarde introuvable');
   }
 
-  const args = ['--clean', '--if-exists', '--no-owner'];
-  if (process.env.DATABASE_URL) args.push('--dbname', process.env.DATABASE_URL);
-  else {
-    args.push('--host', process.env.PGHOST || '/var/run/postgresql');
-    if (process.env.PGPORT) args.push('--port', process.env.PGPORT);
-    args.push('--username', process.env.PGUSER || process.env.USER);
-    args.push('--dbname', process.env.PGDATABASE || 'app_depenses');
-  }
-  args.push(source);
-  await execFileAsync('pg_restore', args);
+  await execFileAsync('pg_restore', databaseRestoreArgs(source));
   res.redirect('/backup');
 });
 
@@ -2815,13 +2987,11 @@ app.get('/export/:year', async (req, res) => {
 });
 
 if (require.main === module) {
-  initialization.then(() => {
-    app.listen(PORT, () => {
-      console.log(`App running on http://localhost:${PORT}`);
-    });
-  }).catch((error) => {
-    console.error('PostgreSQL initialization failed:', error);
-    process.exitCode = 1;
+  app.listen(PORT, () => {
+    console.log(`App running on http://localhost:${PORT}`);
+  });
+  initialization.catch((error) => {
+    console.error('PostgreSQL initialization failed:', error.message);
   });
 }
 

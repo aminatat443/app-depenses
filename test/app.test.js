@@ -430,6 +430,18 @@ test('administrator can change email and password after reauthentication', async
     assert.equal(emailUpdate.headers.get('location'), '/account?updated=email');
     assert.equal((await db.prepare('SELECT email FROM users WHERE id = ?').get(account.id)).email, 'admin-updated@example.com');
 
+    const shortPassword = await authedFetch(`${baseUrl}/account/password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        current_password: originalPassword,
+        new_password: 'admin12',
+        confirm_password: 'admin12',
+      }),
+    });
+    assert.equal(shortPassword.status, 400);
+    assert.match(await shortPassword.text(), /entre 8 et 128 caractères/);
+
     const wrongPassword = await authedFetch(`${baseUrl}/account/password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -458,8 +470,8 @@ test('administrator can change email and password after reauthentication', async
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         current_password: originalPassword,
-        new_password: 'nouveau-mot-de-passe-solide',
-        confirm_password: 'nouveau-mot-de-passe-solide',
+        new_password: 'admin123',
+        confirm_password: 'admin123',
       }),
       redirect: 'manual',
     });
@@ -491,7 +503,7 @@ test('administrator can change email and password after reauthentication', async
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         identifier: 'admin-updated@example.com',
-        password: 'nouveau-mot-de-passe-solide',
+        password: 'admin123',
       }),
       redirect: 'manual',
     });
