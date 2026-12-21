@@ -137,6 +137,7 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
   assert.match(html, new RegExp(backupName));
   assert.match(html, new RegExp(remoteBackupName));
   assert.match(html, /Cloudflare R2/);
+  assert.ok(html.indexOf('Sauvegardes Cloudflare R2') < html.indexOf('Historique des sauvegardes'));
   assert.doesNotMatch(html, /\/expenses|\/categories|\/account/);
   assert.doesNotMatch(html, /global-search/);
   assert.doesNotMatch(html, /data-modal-confirm="\/backup\/create"/);

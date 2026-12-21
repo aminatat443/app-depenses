@@ -207,6 +207,64 @@ test('parses household worksheets with tenant, rent, income, savings, totals and
   assert.equal(parsed.ignoredRows.filter((row) => row.values).length, 0);
 });
 
+test('parses the annual workbook layout with reversed tenant names and grouped expense categories', () => {
+  const monthSheet = ({
+    rentStatus = 'PAYÉ',
+    rentPaid = 15_000,
+    expenseRows,
+    rentLabel,
+    rentAmount,
+    expenseHeader = ['Désignation', 'Montant'],
+  }) => [
+    ['Loyers et paiements du mois de Décembre 2025'],
+    ['NIVEAU', 'NOM ET PRÉNOM', '', 'TYPE DE LOGEMENT', 'NOMBRE DE PERSONNES', 'MONTANT À PAYER', 'STATUT DU PAIEMENT'],
+    ['Rez-de-chaussée', 'Irene Bassene', '', 'Un magasin', 1, 15_000, rentStatus],
+    ['', 'Total', '', '', 1, 15_000, ''],
+    ['', '', '', '', '', rentLabel, rentAmount],
+    ['Pension père', 180_000],
+    ['Pape', 300_000],
+    ['Loyers de Décembre 2025 encaissés en Janvier', 15_000],
+    ['Épargne pension père', 364_000],
+    ['', '', '', 'DÉPENSES DU MOIS'],
+    ['Total', 680_000, '', '', ...expenseHeader],
+    ...expenseRows,
+  ];
+  const parsed = parseHistoricalWorkbook(makeWorkbookBuffer({
+    Janvier: monthSheet({
+      rentLabel: 'Paiements reçus pour les loyers de Décembre 2025',
+      rentAmount: 15_000,
+      expenseRows: [
+        ['', '', '', '', 'Dépenses alimentaires', 180_000],
+        ['', '', '', '', 'Compte boutique', 95_000],
+        ['', '', '', '', 'Total général', 275_000],
+      ],
+    }),
+    Septembre: monthSheet({
+      rentStatus: 'PARTIELLEMENT PAYÉ',
+      rentLabel: 'Paiements reçus pour les loyers d’Août',
+      rentAmount: 10_000,
+      expenseHeader: ['Catégorie', 'Désignation', 'Montant'],
+      expenseRows: [
+        ['', '', '', '', 'Alimentation', 'Dépenses alimentaires', 180_000],
+        ['', '', '', '', '', 'Pain', 13_000],
+        ['', '', '', '', 'Total général', '', 193_000],
+      ],
+    }),
+  }), categories);
+
+  assert.equal(parsed.tenants.length, 1);
+  assert.equal(parsed.rentPayments.length, 2);
+  assert.equal(parsed.rentPayments[1].valid, true);
+  assert.equal(parsed.rentPayments[1].paidAmount, 10_000);
+  assert.equal(parsed.incomes.length, 4);
+  assert.equal(parsed.records.length, 4);
+  assert.equal(parsed.records.filter((row) => row.valid).length, 4);
+  assert.equal(parsed.records.find((row) => row.title === 'Pain').categoryName, 'Alimentation');
+  assert.equal(parsed.records.find((row) => row.title === 'Compte boutique').type, 'grocery');
+  assert.equal(parsed.totals.filter((row) => row.kind === 'rent-paid-total').length, 2);
+  assert.equal(parsed.ignoredRows.filter((row) => row.values).length, 0);
+});
+
 test('builds a 13-sheet annual workbook with consolidated boutique lines only', () => {
   const { workbook, annual } = buildAnnualWorkbook(2026, [
     { title: 'Facture Wi-Fi', expense_date: '2026-01-08', amount: 20_000, category: 'Internet / Wi-Fi' },

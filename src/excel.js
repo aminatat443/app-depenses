@@ -140,11 +140,11 @@ function monthForSheet(sheetName) {
 const TENANT_HEADER_ALIASES = new Map();
 const addTenantAliases = (field, values) => values.forEach((value) => TENANT_HEADER_ALIASES.set(normalize(value), field));
 addTenantAliases('floor', ['niveau', 'etage', 'niveau etage', 'floor']);
-addTenantAliases('name', ['prenom et nom', 'nom du locataire', 'nom locataire', 'locataire', 'tenant name']);
+addTenantAliases('name', ['prenom et nom', 'nom et prenom', 'nom du locataire', 'nom locataire', 'locataire', 'tenant name']);
 addTenantAliases('housingType', ['categorie de logement', 'type de logement', 'logement']);
 addTenantAliases('people', ['nombre de personnes', 'nombre de personne', 'personnes', 'occupants']);
 addTenantAliases('rent', ['montant a payer', 'loyer', 'loyer mensuel', 'montant du loyer', 'montant loyer']);
-addTenantAliases('status', ['statut de paiement', 'statut paiement', 'paiement', 'status']);
+addTenantAliases('status', ['statut de paiement', 'statut du paiement', 'statut paiement', 'paiement', 'status']);
 addTenantAliases('paidAmount', ['montant paye', 'montant paye', 'somme recue']);
 
 const isEmptyCell = (value) => value === null || value === undefined || String(value).trim() === '';
@@ -207,9 +207,15 @@ function expenseHeader(row) {
     'montant', 'amount', 'montant total', 'montant fcfa', 'montant en fcfa',
   ].includes(normalize(value)));
   if (explicitAmountColumn >= 0) columns.amount = explicitAmountColumn;
-  return columns.category !== undefined && columns.amount !== undefined
-    ? columns
-    : null;
+  const categoryColumn = columns.category ?? columns.title;
+  if (categoryColumn === undefined || columns.amount === undefined) return null;
+  const descriptionOnly = columns.title === undefined || columns.title === categoryColumn;
+  return {
+    ...columns,
+    category: categoryColumn,
+    title: descriptionOnly ? categoryColumn : columns.title,
+    categoryIsDescription: descriptionOnly,
+  };
 }
 
 function canonicalFloor(value, previousFloor) {
@@ -217,8 +223,8 @@ function canonicalFloor(value, previousFloor) {
   if (!text) return previousFloor || null;
   if (/^(rez|rdc|rez de chaussee|rez chaussee|ground)/.test(text)) return 'Rez-de-chaussée';
   if (/\b(1|1er|premier|premiere)\b/.test(text)) return '1er étage';
-  if (/\b(2|2eme|deuxieme|second)\b/.test(text)) return '2e étage';
-  if (/\b(3|3eme|troisieme)\b/.test(text)) return '3e étage';
+  if (/\b(2|2e|2eme|deuxieme|second)\b/.test(text)) return '2e étage';
+  if (/\b(3|3e|3eme|troisieme)\b/.test(text)) return '3e étage';
   return null;
 }
 
@@ -325,6 +331,7 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
   const tenantColumns = tenantHeader(rows[tenantHeaderIndex].values);
   const expenseColumns = expenseHeader(rows[expenseHeaderIndex].values);
   let inheritedFloor = null;
+  let inheritedExpenseCategory = '';
 
   rows.forEach((row, rowIndex) => {
     const cells = row.values;
@@ -444,6 +451,36 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
         formulas: row.formulas,
       });
     }
+    const rentPaidTotalIndex = cells.findIndex((cell) => (
+      typeof cell === 'string' && /paiements? recus? pour les loyers?/.test(normalize(cell))
+    ));
+    if (rentPaidTotalIndex >= 0) {
+      totals.push({
+        label: String(cells[rentPaidTotalIndex]).trim(),
+        amount: cells.slice(rentPaidTotalIndex + 1).map(parseAmount).find((value) => value !== null) ?? null,
+        monthKey: rentMonthKey,
+        kind: 'rent-paid-total',
+        sheetName,
+        rowNumber: row.rowNumber,
+        formulas: row.formulas,
+      });
+      classes.push('total');
+    }
+    const rentIncomeSummaryIndex = cells.findIndex((cell) => (
+      typeof cell === 'string' && /^loyers? (?:de|d) .+ encaisse/.test(normalize(cell))
+    ));
+    if (rentIncomeSummaryIndex >= 0) {
+      totals.push({
+        label: String(cells[rentIncomeSummaryIndex]).trim(),
+        amount: cells.slice(rentIncomeSummaryIndex + 1).map(parseAmount).find((value) => value !== null) ?? null,
+        monthKey,
+        kind: 'rent-income-summary',
+        sheetName,
+        rowNumber: row.rowNumber,
+        formulas: row.formulas,
+      });
+      classes.push('total');
+    }
 
     const leftLabel = String(cells[0] ?? '').trim();
     const leftAmount = parseAmount(cells[1]);
@@ -476,7 +513,7 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
           formulas: row.formulas,
         });
         classes.push('total');
-      } else if (rowIndex < expenseHeaderIndex) {
+      } else if (rowIndex < expenseHeaderIndex && rentIncomeSummaryIndex < 0) {
         incomes.push({
           title: leftLabel,
           source: leftLabel,
@@ -494,23 +531,39 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
     }
 
     if (rowIndex > expenseHeaderIndex) {
-      const expenseLabel = String(cells[expenseColumns.category] ?? '').trim();
+      const sourceCategory = String(cells[expenseColumns.category] ?? '').trim();
+      if (sourceCategory && !isTotalLabel(sourceCategory) && !expenseColumns.categoryIsDescription) {
+        inheritedExpenseCategory = sourceCategory;
+      }
+      const expenseCategory = expenseColumns.categoryIsDescription
+        ? sourceCategory
+        : sourceCategory || inheritedExpenseCategory;
+      const expenseTitle = String(cells[expenseColumns.title] ?? '').trim();
       const expenseAmount = parseAmount(cells[expenseColumns.amount]);
-      if (expenseLabel && isTotalLabel(expenseLabel)) {
+      if ((sourceCategory && isTotalLabel(sourceCategory))
+        || (expenseTitle && isTotalLabel(expenseTitle))) {
         classes.push('total');
-      } else if (expenseLabel && expenseAmount !== null) {
-        const category = categoryFromDescription(expenseLabel, categories);
-        const isBoutique = normalize(expenseLabel) === 'compte boutique';
+      } else if (expenseCategory && expenseTitle && expenseAmount !== null) {
+        const isBoutique = normalize(expenseCategory) === 'compte boutique'
+          || normalize(expenseTitle) === 'compte boutique';
+        const category = expenseColumns.categoryIsDescription
+          ? categoryFromDescription(expenseTitle, categories)
+          : categories.some((item) => normalize(item.name) === normalize(expenseCategory))
+            ? {
+              name: categories.find((item) => normalize(item.name) === normalize(expenseCategory)).name,
+              recognized: true,
+            }
+            : { name: expenseCategory, recognized: true };
         const record = {
           lineNumber: records.length + 1,
           sheetName,
           rowNumber: row.rowNumber,
-          title: expenseLabel,
+          title: expenseTitle,
           date: null,
           monthKey,
           amount: expenseAmount,
           type: isBoutique ? 'grocery' : 'expense',
-          categoryRaw: expenseLabel,
+          categoryRaw: expenseCategory,
           categoryName: isBoutique ? 'Boutique' : category.name,
           categoryRecognized: isBoutique || category.recognized,
           quantity: null,
@@ -536,8 +589,10 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
     }
 
     const rowText = normalize(cells.filter((value) => !isEmptyCell(value)).join(' '));
-    if (classes.length === 0 && /^(loyers?|depenses?) du mois/.test(rowText)) classes.push('header');
-    if (classes.length === 0 && rowIndex < tenantHeaderIndex
+    if (classes.length === 0 && /^(loyers?|depenses?)(?: et paiements?)?\b/.test(rowText)) {
+      classes.push('header');
+    }
+    if (classes.length === 0
       && cells.filter((cell) => !isEmptyCell(cell)).length === 1
       && !cells.some((cell) => parseAmount(cell) !== null)) {
       classes.push('header');
@@ -551,6 +606,25 @@ function parseHouseholdSheet(sheetName, rows, categories, year) {
     }
     classifiedRows.push(rawRowData(sheetName, row, classes[0], classes));
   });
+
+  const rentPaidTotal = totals.find((total) => (
+    total.kind === 'rent-paid-total' && total.monthKey === rentMonthKey && total.amount !== null
+  ));
+  const partialWithoutAmount = rentPayments.filter((payment) => (
+    payment.monthKey === rentMonthKey && payment.status === 'partial' && payment.paidAmount === null
+  ));
+  if (rentPaidTotal && partialWithoutAmount.length === 1) {
+    const partialPayment = partialWithoutAmount[0];
+    const otherPaidAmounts = rentPayments
+      .filter((payment) => payment.monthKey === rentMonthKey && payment !== partialPayment)
+      .reduce((sum, payment) => sum + (payment.paidAmount || 0), 0);
+    const inferredAmount = rentPaidTotal.amount - otherPaidAmounts;
+    if (inferredAmount >= 0 && inferredAmount <= partialPayment.expectedAmount) {
+      partialPayment.paidAmount = inferredAmount;
+      partialPayment.valid = true;
+      partialPayment.issues = [];
+    }
+  }
 
   return {
     records,
@@ -590,13 +664,15 @@ function categoryResolution(value, categories) {
   const known = categories.find((category) => normalize(category.name) === normalized)
     || categories.find((category) => mappedName && normalize(category.name) === normalize(mappedName));
   const alias = CATEGORY_ALIASES.get(normalized);
+  const aliasCategory = alias && categories.find((category) => normalize(category.name).includes(alias));
   const fallback = categories.find((category) => ['autre', 'autres', 'autres depenses'].includes(normalize(category.name)));
   return {
     name: known?.name
-      || (alias && categories.find((category) => normalize(category.name).includes(alias))?.name)
+      || aliasCategory?.name
+      || mappedName
       || fallback?.name
       || 'Autres',
-    recognized: Boolean(known),
+    recognized: Boolean(known || aliasCategory || mappedName),
   };
 }
 
