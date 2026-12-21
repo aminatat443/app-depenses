@@ -51,6 +51,25 @@ const authedFetch = (url, options = {}) => fetch(url, {
   },
 });
 
+const loginFetch = async (baseUrl, credentials, options = {}) => {
+  const page = await fetch(`${baseUrl}/login`);
+  const html = await page.text();
+  const challenge = html.match(/name="challenge" value="([^"]+)"/)?.[1];
+  const challengeCookie = page.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(challenge);
+  assert.ok(challengeCookie?.startsWith('db_manager_login_challenge='));
+  return fetch(`${baseUrl}/login`, {
+    ...options,
+    method: 'POST',
+    headers: {
+      ...(options.headers || {}),
+      Cookie: challengeCookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({ ...credentials, challenge }),
+  });
+};
+
 async function loadExcelJsWorkbook(buffer) {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
@@ -121,7 +140,7 @@ test('GET /login renders without an error message', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/login?next=%2F`);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, /Connectez-vous pour accéder aux finances de votre foyer/);
+    assert.match(html, /compte administrateur ou le compte gestionnaire de secours/);
     assert.match(html, /name="identifier"/);
     assert.match(html, /data-toggle-password/);
     assert.match(html, /data-theme-toggle/);
@@ -165,16 +184,11 @@ test('login creates a persistent session and logout invalidates it and prevents 
     assert.equal(protectedResponse.status, 302);
     assert.match(protectedResponse.headers.get('location'), /^\/login\?next=/);
 
-    const login = await fetch(`${baseUrl}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+    const login = await loginFetch(baseUrl, {
         identifier: 'test@example.com',
         password: 'test-password',
         next: '/income?month=2026-11',
-      }),
-      redirect: 'manual',
-    });
+      }, { redirect: 'manual' });
     assert.equal(login.status, 302);
     assert.equal(login.headers.get('location'), '/income?month=2026-11');
     assert.match(login.headers.get('set-cookie'), /household_session=.*HttpOnly/);
@@ -488,25 +502,16 @@ test('administrator can change email and password after reauthentication', async
     const newSessionPage = await fetch(`${baseUrl}/account`, { headers: { Cookie: newCookie } });
     assert.equal(newSessionPage.status, 200);
 
-    const oldPasswordLogin = await fetch(`${baseUrl}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+    const oldPasswordLogin = await loginFetch(baseUrl, {
         identifier: 'admin-updated@example.com',
         password: originalPassword,
-      }),
     });
     assert.equal(oldPasswordLogin.status, 401);
 
-    const newPasswordLogin = await fetch(`${baseUrl}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+    const newPasswordLogin = await loginFetch(baseUrl, {
         identifier: 'admin-updated@example.com',
         password: 'admin123',
-      }),
-      redirect: 'manual',
-    });
+      }, { redirect: 'manual' });
     assert.equal(newPasswordLogin.status, 302);
     assert.match(newPasswordLogin.headers.get('set-cookie'), /household_session=.*HttpOnly/);
   } finally {

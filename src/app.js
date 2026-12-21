@@ -453,18 +453,32 @@ const setPrivateNoCache = (res) => {
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 };
-const renderDbManagerLogin = (req, res, error = null, status = 200) => {
+const renderLogin = (req, res, error = null, status = 200, notice = null) => {
   setPrivateNoCache(res);
   const challenge = createDatabaseManagerLoginChallenge();
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `db_manager_login_challenge=${challenge}; Path=/db-manager/login; HttpOnly; SameSite=Strict; Max-Age=600${secure}`,
+    `db_manager_login_challenge=${challenge}; Path=/login; HttpOnly; SameSite=Strict; Max-Age=600${secure}`,
   );
-  return res.status(status).render('db-manager-login', {
-    error: error || (!databaseManagerConfiguration() ? dbManagerConfigError : null),
+  return res.status(status).render('login', {
+    error,
+    notice: notice || (databaseStatus === 'unavailable' && !databaseManagerConfiguration()
+      ? dbManagerConfigError
+      : null),
+    databaseUnavailable: databaseStatus === 'unavailable',
+    identifier: String(req.body?.identifier || req.body?.email || ''),
+    next: safeRedirect(req.body?.next || req.query?.next),
     challenge,
   });
+};
+const clearLoginChallengeCookie = (res) => {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const currentCookies = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', [
+    ...(Array.isArray(currentCookies) ? currentCookies : currentCookies ? [currentCookies] : []),
+    `db_manager_login_challenge=; Path=/login; HttpOnly; SameSite=Strict; Max-Age=0${secure}`,
+  ]);
 };
 const getDbManagerBackups = () => fileList(backupDir).filter((fileName) => (
   /\.dump$/i.test(fileName)
@@ -481,50 +495,14 @@ const renderDbManager = (req, res, status = 200, notice = null) => {
 };
 const requireDbManager = (req, res, next) => {
   const session = resolveDatabaseManagerSession(req);
-  if (!session) return res.redirect('/db-manager/login');
+  if (!session) return res.redirect('/login');
   req.dbManagerSession = session;
   req.user = session.user;
   next();
 };
 
-dbManagerRouter.get('/login', (req, res) => {
-  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
-  return renderDbManagerLogin(req, res);
-});
-
-dbManagerRouter.post('/login', async (req, res) => {
-  setPrivateNoCache(res);
-  if (!consumeDatabaseManagerLoginChallenge(
-    req.body.challenge,
-    databaseManagerLoginChallengeCookie(req),
-  )) {
-    return renderDbManagerLogin(req, res, 'Formulaire expiré. Rechargez la page et réessayez.', 403);
-  }
-  const configuration = databaseManagerConfiguration();
-  if (!configuration) return renderDbManagerLogin(req, res, dbManagerConfigError, 503);
-
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const rateLimitKey = `db-manager:${ip}`;
-  if (loginIsLimited(rateLimitKey)) {
-    return renderDbManagerLogin(req, res, 'Trop de tentatives. Réessayez dans 15 minutes.', 429);
-  }
-  const username = String(req.body.username || '').trim();
-  const password = String(req.body.password || '');
-  const valid = username === configuration.username
-    && password.length >= 8
-    && password.length <= 1024
-    && await verifyPassword(password, configuration.passwordHash);
-  if (!valid) {
-    noteFailedLogin(rateLimitKey);
-    return renderDbManagerLogin(req, res, 'Identifiant ou mot de passe incorrect.', 401);
-  }
-
-  const session = createDatabaseManagerSession();
-  if (!session) return renderDbManagerLogin(req, res, dbManagerConfigError, 503);
-  clearFailedLogins(rateLimitKey);
-  setSessionCookie(res, session.token);
-  return res.redirect('/db-manager');
-});
+dbManagerRouter.get('/login', (req, res) => res.redirect('/login'));
+dbManagerRouter.post('/login', (req, res) => res.redirect(303, '/login'));
 
 dbManagerRouter.get('/', requireDbManager, async (req, res) => {
   try {
@@ -575,7 +553,7 @@ dbManagerRouter.post('/logout', requireDbManager, (req, res) => {
   }
   deleteDatabaseManagerSession(req);
   clearSessionCookie(res);
-  return res.redirect('/db-manager/login');
+  return res.redirect('/login');
 });
 
 dbManagerRouter.use((req, res) => res.status(404).send('Fonction de gestionnaire introuvable.'));
@@ -586,6 +564,83 @@ app.use((req, res, next) => {
   next();
 });
 
+app.get('/login', async (req, res) => {
+  const next = safeRedirect(req.query.next);
+  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
+  try {
+    const user = await resolveSession(req);
+    if (user) return res.redirect(next);
+  } catch {
+    databaseStatus = 'unavailable';
+  }
+  const notice = req.query.loggedOut === '1'
+    ? 'Vous êtes déconnecté(e).'
+    : databaseStatus === 'unavailable' && databaseManagerConfiguration()
+      ? 'Base de données indisponible : saisissez ici les identifiants du gestionnaire de secours.'
+      : null;
+  return renderLogin(req, res, null, 200, notice);
+});
+
+app.post('/login', async (req, res) => {
+  setPrivateNoCache(res);
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  if (loginIsLimited(ip)) {
+    return renderLogin(req, res, 'Trop de tentatives. Réessayez dans 15 minutes.', 429);
+  }
+
+  const identifier = String(req.body.identifier || req.body.email || '').trim();
+  const password = String(req.body.password || '');
+  const managerConfig = databaseManagerConfiguration();
+  const hasValidChallenge = consumeDatabaseManagerLoginChallenge(
+    req.body.challenge,
+    databaseManagerLoginChallengeCookie(req),
+  );
+  if (
+    hasValidChallenge
+    && managerConfig
+    && identifier.toLowerCase() === managerConfig.username.toLowerCase()
+    && password.length >= 8
+    && password.length <= 1024
+    && await verifyPassword(password, managerConfig.passwordHash)
+  ) {
+    const session = createDatabaseManagerSession();
+    if (!session) return renderLogin(req, res, dbManagerConfigError, 503);
+    clearFailedLogins(ip);
+    setSessionCookie(res, session.token);
+    clearLoginChallengeCookie(res);
+    return res.redirect('/db-manager');
+  }
+
+  if (!hasValidChallenge) {
+    return renderLogin(req, res, 'Formulaire expiré. Rechargez la page et réessayez.', 403);
+  }
+
+  let user;
+  try {
+    user = await db.prepare(`
+      SELECT id, password_hash FROM users
+      WHERE is_active = TRUE AND (LOWER(email) = ? OR id::text = ?)
+    `).get(identifier.toLowerCase(), identifier);
+    databaseStatus = 'available';
+  } catch {
+    databaseStatus = 'unavailable';
+    const error = managerConfig
+      ? 'Identifiant ou mot de passe incorrect. La base est indisponible : seule la connexion du gestionnaire de secours est possible.'
+      : dbManagerConfigError;
+    return renderLogin(req, res, error, managerConfig ? 401 : 503);
+  }
+
+  const valid = user && await verifyPassword(password, user.password_hash);
+  if (!valid) {
+    noteFailedLogin(ip);
+    return renderLogin(req, res, 'Adresse ou mot de passe incorrect.', 401);
+  }
+  clearFailedLogins(ip);
+  setSessionCookie(res, await createSession(user.id));
+  clearLoginChallengeCookie(res);
+  return res.redirect(safeRedirect(req.body.next));
+});
+
 app.use(async (req, res, next) => {
   try {
     await initialization;
@@ -594,60 +649,13 @@ app.use(async (req, res, next) => {
     return res.status(503).type('html').send(
       '<!doctype html><html lang="fr"><meta charset="utf-8"><title>Base indisponible</title>'
       + '<p>La base de données PostgreSQL est indisponible.</p>'
-      + '<p><a href="/db-manager/login">Ouvrir l’accès de secours au diagnostic et à la restauration</a></p></html>',
+      + '<p><a href="/login">Ouvrir le formulaire de connexion et de secours</a></p></html>',
     );
   }
   res.locals.formatCurrency = formatCurrency;
   res.locals.formatDate = formatDate;
   res.locals.isModalRequest = isModalRequest(req);
   next();
-});
-
-app.get('/login', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, private');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  const next = safeRedirect(req.query.next);
-  if (await resolveSession(req)) return res.redirect(next);
-  res.render('login', {
-    error: null,
-    notice: req.query.loggedOut === '1' ? 'Vous êtes déconnecté(e).' : null,
-    identifier: '',
-    next,
-  });
-});
-
-app.post('/login', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, private');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  if (loginIsLimited(ip)) {
-    return res.status(429).render('login', {
-      error: 'Trop de tentatives. Réessayez dans 15 minutes.',
-      notice: null,
-      identifier: String(req.body.identifier || req.body.email || ''),
-      next: safeRedirect(req.body.next),
-    });
-  }
-  const identifier = String(req.body.identifier || req.body.email || '').trim().toLowerCase();
-  const user = await db.prepare(`
-    SELECT id, password_hash FROM users
-    WHERE is_active = TRUE AND (LOWER(email) = ? OR id::text = ?)
-  `).get(identifier, identifier);
-  const valid = user && await verifyPassword(String(req.body.password || ''), user.password_hash);
-  if (!valid) {
-    noteFailedLogin(ip);
-    return res.status(401).render('login', {
-      error: 'Adresse ou mot de passe incorrect.',
-      notice: null,
-      identifier: String(req.body.identifier || req.body.email || ''),
-      next: safeRedirect(req.body.next),
-    });
-  }
-  clearFailedLogins(ip);
-  setSessionCookie(res, await createSession(user.id));
-  res.redirect(safeRedirect(req.body.next));
 });
 
 app.post('/logout', async (req, res) => {

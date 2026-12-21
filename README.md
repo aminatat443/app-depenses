@@ -30,9 +30,10 @@ correspondant à l’utilisateur du système suffisent.
 ## Gestionnaire de base de données de secours
 
 Le compte distinct de gestionnaire est authentifié sans consulter PostgreSQL et
-n’est jamais créé dans la base. Il est limité au diagnostic et à la restauration
-des fichiers `.dump` locaux, sur `/db-manager/login`. Il ne donne pas accès aux
-fonctions habituelles de l’application.
+n’est jamais créé dans la base. Utilisez le formulaire unique `/login` avec
+`DB_MANAGER_USERNAME` et le mot de passe correspondant pour accéder uniquement
+au diagnostic et à la restauration des fichiers `.dump` locaux. Il ne donne pas
+accès aux fonctions habituelles de l’application.
 
 Configurez `DB_MANAGER_USERNAME` et `DB_MANAGER_PASSWORD_HASH` dans `.env`.
 Pour générer le hash scrypt du mot de passe sans l’afficher pendant la saisie :

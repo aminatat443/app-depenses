@@ -56,7 +56,7 @@ test.after(async () => {
 });
 
 async function getLoginChallenge() {
-  const response = await fetch(`${baseUrl}/db-manager/login`);
+  const response = await fetch(`${baseUrl}/login`);
   assert.equal(response.status, 200);
   const html = await response.text();
   const challenge = html.match(/name="challenge" value="([^"]+)"/)?.[1];
@@ -68,7 +68,7 @@ async function getLoginChallenge() {
 
 async function login(username = 'recovery-user', password = 'recovery-test-password') {
   const loginChallenge = await getLoginChallenge();
-  const response = await fetch(`${baseUrl}/db-manager/login`, {
+  const response = await fetch(`${baseUrl}/login`, {
     method: 'POST',
     headers: {
       Cookie: loginChallenge.cookie,
@@ -76,7 +76,7 @@ async function login(username = 'recovery-user', password = 'recovery-test-passw
     },
     body: new URLSearchParams({
       challenge: loginChallenge.challenge,
-      username,
+      identifier: username,
       password,
     }),
     redirect: 'manual',
@@ -85,12 +85,12 @@ async function login(username = 'recovery-user', password = 'recovery-test-passw
 }
 
 test('emergency login and diagnostics work while PostgreSQL is unavailable', async () => {
-  const response = await fetch(`${baseUrl}/db-manager/login`);
+  const response = await fetch(`${baseUrl}/login`);
   assert.equal(response.status, 200);
-
-  const ordinaryLogin = await fetch(`${baseUrl}/login`);
-  assert.equal(ordinaryLogin.status, 503);
-  assert.match(await ordinaryLogin.text(), /\/db-manager\/login/);
+  const loginPage = await response.text();
+  assert.match(loginPage, /compte administrateur ou le compte gestionnaire de secours/);
+  assert.match(loginPage, /Base de données indisponible/);
+  assert.equal((loginPage.match(/<form\b/g) || []).length, 1);
 
   const authenticated = await login();
   assert.equal(authenticated.status, 302);
@@ -129,12 +129,24 @@ test('database manager accepts an eight-character password', async () => {
   }
 });
 
+test('database manager username matching is case-insensitive', async () => {
+  const configuredUsername = process.env.DB_MANAGER_USERNAME;
+  process.env.DB_MANAGER_USERNAME = 'Recovery-User';
+  try {
+    const response = await login('recovery-user', 'recovery-test-password');
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/db-manager');
+  } finally {
+    process.env.DB_MANAGER_USERNAME = configuredUsername;
+  }
+});
+
 test('missing configuration produces an explicit refusal', async () => {
   const configuredHash = process.env.DB_MANAGER_PASSWORD_HASH;
   try {
     for (const invalidHash of ['', 'not-a-scrypt-hash']) {
       process.env.DB_MANAGER_PASSWORD_HASH = invalidHash;
-      const response = await fetch(`${baseUrl}/db-manager/login`);
+      const response = await fetch(`${baseUrl}/login`);
       assert.equal(response.status, 200);
       assert.match(await response.text(), /DB_MANAGER_USERNAME et DB_MANAGER_PASSWORD_HASH/);
     }

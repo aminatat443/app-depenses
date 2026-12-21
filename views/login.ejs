@@ -20,14 +20,15 @@
         <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
         <span data-theme-label>Mode sombre</span>
       </button>
-      <span class="eyebrow">ESPACE ADMINISTRATEUR</span>
+      <span class="eyebrow">CONNEXION</span>
       <h1>Bienvenue</h1>
-      <p class="login-description">Connectez-vous pour accéder aux finances de votre foyer.</p>
+      <p class="login-description">Connectez-vous avec votre compte administrateur ou le compte gestionnaire de secours.</p>
       <% if (notice) { %><div class="login-notice" role="status"><span aria-hidden="true">✓</span><%= notice %></div><% } %>
       <% if (error) { %><div class="page-alert login-error" role="alert"><%= error %></div><% } %>
       <form method="POST" action="/login" class="login-form">
         <input type="hidden" name="next" value="<%= next %>" />
-        <label for="login-identifier">Identifiant ou adresse e-mail</label>
+        <input type="hidden" name="challenge" value="<%= challenge %>" />
+        <label for="login-identifier">E-mail administrateur ou identifiant gestionnaire</label>
         <input id="login-identifier" type="text" name="identifier" value="<%= identifier %>"
           autocomplete="username" autocapitalize="none" spellcheck="false" required />
         <label for="login-password">Mot de passe</label>
