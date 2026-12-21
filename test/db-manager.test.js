@@ -191,28 +191,40 @@ test('missing configuration produces an explicit refusal', async () => {
   }
 });
 
-test('manager falls back to backups when PostgreSQL is unavailable', async () => {
+test('manager reaches the administrator interface and backup recovery while PostgreSQL is unavailable', async () => {
   assert.ok(managerCookie);
+  const overview = await fetch(`${baseUrl}/`, {
+    headers: { Cookie: managerCookie },
+    redirect: 'manual',
+  });
+  assert.equal(overview.status, 503);
+  const overviewHtml = await overview.text();
+  assert.match(overviewHtml, /Vue d’ensemble/);
+  assert.match(overviewHtml, /Dépenses/);
+  assert.match(overviewHtml, /Revenus mensuels/);
+  assert.match(overviewHtml, /La base de données est indisponible/);
+  assert.match(overviewHtml, /href="\/backup"/);
+  assert.match(overviewHtml, /action="\/db-manager\/logout"/);
+  assert.match(overviewHtml, new RegExp(managerCsrfToken));
+
   const backupPage = await fetch(`${baseUrl}/backup`, {
     headers: { Cookie: managerCookie },
     redirect: 'manual',
   });
   assert.equal(backupPage.status, 200);
-  for (const route of ['/', '/account', '/expenses', '/categories']) {
+  for (const route of ['/account', '/expenses', '/categories']) {
     const response = await fetch(`${baseUrl}${route}`, {
       headers: { Cookie: managerCookie },
       redirect: 'manual',
     });
-    assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), '/backup');
+    assert.equal(response.status, 503);
   }
   const createBackup = await fetch(`${baseUrl}/backup/create`, {
     method: 'POST',
     headers: { Cookie: managerCookie },
     redirect: 'manual',
   });
-  assert.equal(createBackup.status, 302);
-  assert.equal(createBackup.headers.get('location'), '/backup');
+  assert.equal(createBackup.status, 503);
 });
 
 test('restore requires the session CSRF token and invokes pg_restore', async () => {

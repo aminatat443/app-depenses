@@ -530,10 +530,12 @@ test('database manager receives the administrator interface and rights when the 
   const baseUrl = `http://127.0.0.1:${port}`;
   const originalUsername = process.env.DB_MANAGER_USERNAME;
   const originalHash = process.env.DB_MANAGER_PASSWORD_HASH;
+  const administrator = await db.prepare('SELECT id FROM users LIMIT 1').get();
 
   process.env.DB_MANAGER_USERNAME = 'manager@example.test';
   process.env.DB_MANAGER_PASSWORD_HASH = await hashPassword('manager-password');
   try {
+    await db.prepare('UPDATE users SET is_active = FALSE WHERE id = ?').run(administrator.id);
     const login = await loginFetch(baseUrl, {
       identifier: 'manager@example.test',
       password: 'manager-password',
@@ -570,6 +572,7 @@ test('database manager receives the administrator interface and rights when the 
     assert.equal(logout.status, 302);
     assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
   } finally {
+    await db.prepare('UPDATE users SET is_active = TRUE WHERE id = ?').run(administrator.id);
     if (originalUsername === undefined) delete process.env.DB_MANAGER_USERNAME;
     else process.env.DB_MANAGER_USERNAME = originalUsername;
     if (originalHash === undefined) delete process.env.DB_MANAGER_PASSWORD_HASH;

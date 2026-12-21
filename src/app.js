@@ -358,13 +358,12 @@ const getAdministratorForDatabaseManager = async () => {
   await db.query('SELECT 1');
   if (databaseStatus !== 'available') await initializeDatabaseWithStatus();
   const administrator = await db.prepare(`
-    SELECT id, email, role FROM users
-    WHERE is_active = TRUE AND role = 'admin'
+    SELECT id, email FROM users
     ORDER BY id
     LIMIT 1
   `).get();
   databaseStatus = 'available';
-  return administrator;
+  return administrator ? { ...administrator, role: 'admin' } : null;
 };
 
 const getLatestImportBatch = () => db.prepare('SELECT * FROM import_batches ORDER BY id DESC LIMIT 1').get();
@@ -610,6 +609,23 @@ const requireDbManager = (req, res, next) => {
   next();
 };
 
+const renderDatabaseManagerApplicationUnavailable = (req, res, message) => {
+  const session = req.dbManagerSession || resolveDatabaseManagerSession(req);
+  if (!session) return res.redirect('/login');
+  setPrivateNoCache(res);
+  req.dbManagerSession = session;
+  req.user = { id: null, email: session.user.username, role: 'admin' };
+  res.locals.user = req.user;
+  res.locals.isDbManagerSession = true;
+  res.locals.csrfToken = session.csrfToken;
+  return res.status(503).render('database-unavailable', {
+    pageTitle: 'Vue d’ensemble',
+    activePage: 'overview',
+    pageDescription: 'L’interface d’administration reste accessible, mais les données sont temporairement indisponibles.',
+    message,
+  });
+};
+
 dbManagerRouter.get('/login', (req, res) => res.redirect('/login'));
 dbManagerRouter.post('/login', (req, res) => res.redirect(303, '/login'));
 
@@ -713,18 +729,30 @@ app.use('/db-manager', dbManagerRouter);
 app.use(async (req, res, next) => {
   const managerSession = resolveDatabaseManagerSession(req);
   if (!managerSession) return next();
+  req.dbManagerSession = managerSession;
   try {
     const administrator = await getAdministratorForDatabaseManager();
-    if (!administrator) return res.redirect('/backup');
+    if (!administrator) {
+      return renderDatabaseManagerApplicationUnavailable(
+        req,
+        res,
+        'Aucun compte administrateur n’existe dans la base. Vous pouvez restaurer une sauvegarde.',
+      );
+    }
     req.user = administrator;
     req.dbManagerSession = managerSession;
     res.locals.user = administrator;
     res.locals.isDbManagerSession = true;
     res.locals.csrfToken = managerSession.csrfToken;
     return next();
-  } catch {
+  } catch (error) {
     databaseStatus = 'unavailable';
-    return res.redirect('/backup');
+    console.error('Database manager could not initialize the admin interface:', error.message);
+    return renderDatabaseManagerApplicationUnavailable(
+      req,
+      res,
+      'La base de données est indisponible. Les données et opérations seront réactivées dès son rétablissement.',
+    );
   }
 });
 
