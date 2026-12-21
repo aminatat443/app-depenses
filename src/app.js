@@ -484,12 +484,21 @@ const getDbManagerBackups = () => fileList(backupDir).filter((fileName) => (
   /\.dump$/i.test(fileName)
   && fs.lstatSync(path.join(backupDir, fileName)).isFile()
 ));
-const renderDbManager = (req, res, status = 200, notice = null) => {
+const renderBackupForDbManager = (req, res, status = 200, error = null, notice = null) => {
+  const session = resolveDatabaseManagerSession(req);
+  if (!session) return res.redirect('/login');
   setPrivateNoCache(res);
-  return res.status(status).render('db-manager', {
-    backups: getDbManagerBackups(),
+  req.user = session.user;
+  res.locals.user = session.user;
+  const backups = getDbManagerBackups();
+  return res.status(status).render('backup', {
+    backups,
+    latestBackup: backups[0] || null,
+    r2Configured: false,
+    isDbManager: true,
+    csrfToken: session.csrfToken,
     databaseStatus,
-    csrfToken: req.dbManagerSession.csrfToken,
+    error,
     notice,
   });
 };
@@ -504,47 +513,60 @@ const requireDbManager = (req, res, next) => {
 dbManagerRouter.get('/login', (req, res) => res.redirect('/login'));
 dbManagerRouter.post('/login', (req, res) => res.redirect(303, '/login'));
 
-dbManagerRouter.get('/', requireDbManager, async (req, res) => {
+dbManagerRouter.get('/', requireDbManager, (req, res) => {
+  return res.redirect('/backup');
+});
+
+app.get('/backup', async (req, res, next) => {
+  const managerSession = resolveDatabaseManagerSession(req);
+  if (!managerSession) return next();
   try {
     await db.query('SELECT 1');
     databaseStatus = 'available';
   } catch {
     databaseStatus = 'unavailable';
   }
-  const notice = req.query.restored === '1' ? 'La sauvegarde a été restaurée.' : null;
-  return renderDbManager(req, res, 200, notice);
+  return renderBackupForDbManager(
+    req,
+    res,
+    200,
+    null,
+    req.query.restored === '1' ? 'La sauvegarde a été restaurée.' : null,
+  );
 });
 
-dbManagerRouter.post('/restore/:fileName', requireDbManager, async (req, res) => {
+app.post('/backup/restore/:fileName', async (req, res, next) => {
+  if (!resolveDatabaseManagerSession(req)) return next();
   if (!isValidDatabaseManagerCsrf(req, req.body.csrfToken)) {
-    return renderDbManager(req, res, 403, 'Requête refusée : le jeton de sécurité est invalide.');
+    return renderBackupForDbManager(req, res, 403, 'Requête refusée : le jeton de sécurité est invalide.');
   }
   const fileName = req.params.fileName;
   if (path.basename(fileName) !== fileName || !/\.dump$/i.test(fileName)) {
-    return renderDbManager(req, res, 400, 'Nom de sauvegarde invalide.');
+    return renderBackupForDbManager(req, res, 400, 'Nom de sauvegarde invalide.');
   }
   const source = path.join(backupDir, fileName);
   if (!fs.existsSync(source) || !fs.lstatSync(source).isFile()) {
-    return renderDbManager(req, res, 404, 'Sauvegarde introuvable.');
+    return renderBackupForDbManager(req, res, 404, 'Sauvegarde introuvable.');
   }
 
   try {
     await execFileAsync('pg_restore', databaseRestoreArgs(source));
-  } catch {
-    return renderDbManager(req, res, 500, 'La restauration a échoué. Vérifiez la configuration et les journaux PostgreSQL.');
+  } catch (error) {
+    console.error('Database manager restore failed:', error.message);
+    return renderBackupForDbManager(req, res, 500, 'La restauration de la sauvegarde a échoué.');
   }
 
   try {
     await initializeDatabaseWithStatus();
   } catch {
-    return renderDbManager(
+    return renderBackupForDbManager(
       req,
       res,
       503,
-      'La commande de restauration a réussi, mais l’application ne peut toujours pas initialiser la base.',
+      'La restauration a été exécutée, mais la base reste indisponible.',
     );
   }
-  return res.redirect('/db-manager?restored=1');
+  return res.redirect('/backup?restored=1');
 });
 
 dbManagerRouter.post('/logout', requireDbManager, (req, res) => {
@@ -560,7 +582,7 @@ dbManagerRouter.use((req, res) => res.status(404).send('Fonction de gestionnaire
 app.use('/db-manager', dbManagerRouter);
 
 app.use((req, res, next) => {
-  if (resolveDatabaseManagerSession(req)) return res.redirect('/db-manager');
+  if (resolveDatabaseManagerSession(req)) return res.redirect('/backup');
   next();
 });
 
@@ -2151,7 +2173,14 @@ app.post('/import/confirm/:id', async (req, res) => {
 app.get('/backup', (req, res) => {
   const backups = fileList(backupDir).filter((file) => /\.dump$/i.test(file));
   const latestBackup = backups[0] || null;
-  res.render('backup', { backups, latestBackup, r2Configured });
+  res.render('backup', {
+    backups,
+    latestBackup,
+    r2Configured,
+    isDbManager: false,
+    error: null,
+    notice: null,
+  });
 });
 
 app.get('/export', (req, res) => {

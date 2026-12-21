@@ -140,7 +140,7 @@ test('GET /login renders without an error message', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/login?next=%2F`);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, /compte administrateur ou le compte gestionnaire de secours/);
+    assert.match(html, /Connectez-vous pour accéder à l’application/);
     assert.match(html, /name="identifier"/);
     assert.match(html, /data-toggle-password/);
     assert.match(html, /data-theme-toggle/);

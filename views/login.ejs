@@ -22,13 +22,13 @@
       </button>
       <span class="eyebrow">CONNEXION</span>
       <h1>Bienvenue</h1>
-      <p class="login-description">Connectez-vous avec votre compte administrateur ou le compte gestionnaire de secours.</p>
+      <p class="login-description">Connectez-vous pour accéder à l’application.</p>
       <% if (notice) { %><div class="login-notice" role="status"><span aria-hidden="true">✓</span><%= notice %></div><% } %>
       <% if (error) { %><div class="page-alert login-error" role="alert"><%= error %></div><% } %>
       <form method="POST" action="/login" class="login-form">
         <input type="hidden" name="next" value="<%= next %>" />
         <input type="hidden" name="challenge" value="<%= challenge %>" />
-        <label for="login-identifier">E-mail administrateur ou identifiant gestionnaire</label>
+        <label for="login-identifier">Identifiant</label>
         <input id="login-identifier" type="text" name="identifier" value="<%= identifier %>"
           autocomplete="username" autocapitalize="none" spellcheck="false" required />
         <label for="login-password">Mot de passe</label>

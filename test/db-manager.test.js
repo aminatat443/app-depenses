@@ -88,7 +88,7 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
   const response = await fetch(`${baseUrl}/login`);
   assert.equal(response.status, 200);
   const loginPage = await response.text();
-  assert.match(loginPage, /compte administrateur ou le compte gestionnaire de secours/);
+  assert.match(loginPage, /Connectez-vous pour accéder à l’application/);
   assert.match(loginPage, /Base de données indisponible/);
   assert.equal((loginPage.match(/<form\b/g) || []).length, 1);
 
@@ -97,13 +97,23 @@ test('emergency login and diagnostics work while PostgreSQL is unavailable', asy
   assert.equal(authenticated.headers.get('location'), '/db-manager');
   managerCookie = authenticated.headers.get('set-cookie').split(';')[0];
 
-  const diagnostics = await fetch(`${baseUrl}/db-manager`, {
+  const legacyManagerHome = await fetch(`${baseUrl}/db-manager`, {
+    headers: { Cookie: managerCookie },
+    redirect: 'manual',
+  });
+  assert.equal(legacyManagerHome.status, 302);
+  assert.equal(legacyManagerHome.headers.get('location'), '/backup');
+
+  const diagnostics = await fetch(`${baseUrl}/backup`, {
     headers: { Cookie: managerCookie },
   });
   assert.equal(diagnostics.status, 200);
   const html = await diagnostics.text();
-  assert.match(html, /Base de données indisponible/);
+  assert.match(html, /État de la base/);
   assert.match(html, new RegExp(backupName));
+  assert.doesNotMatch(html, /\/expenses|\/categories|\/account/);
+  assert.doesNotMatch(html, /global-search/);
+  assert.doesNotMatch(html, /data-modal-confirm="\/backup\/create"/);
   managerCsrfToken = html.match(/name="csrfToken" value="([^"]+)"/)?.[1];
   assert.ok(managerCsrfToken);
 });
@@ -157,19 +167,31 @@ test('missing configuration produces an explicit refusal', async () => {
 
 test('recovery sessions cannot access ordinary administration routes', async () => {
   assert.ok(managerCookie);
-  for (const route of ['/', '/account', '/backup']) {
+  const backupPage = await fetch(`${baseUrl}/backup`, {
+    headers: { Cookie: managerCookie },
+    redirect: 'manual',
+  });
+  assert.equal(backupPage.status, 200);
+  for (const route of ['/', '/account', '/expenses', '/categories']) {
     const response = await fetch(`${baseUrl}${route}`, {
       headers: { Cookie: managerCookie },
       redirect: 'manual',
     });
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), '/db-manager');
+    assert.equal(response.headers.get('location'), '/backup');
   }
+  const createBackup = await fetch(`${baseUrl}/backup/create`, {
+    method: 'POST',
+    headers: { Cookie: managerCookie },
+    redirect: 'manual',
+  });
+  assert.equal(createBackup.status, 302);
+  assert.equal(createBackup.headers.get('location'), '/backup');
 });
 
 test('restore requires the session CSRF token and invokes pg_restore', async () => {
   assert.ok(managerCookie);
-  const withoutToken = await fetch(`${baseUrl}/db-manager/restore/${backupName}`, {
+  const withoutToken = await fetch(`${baseUrl}/backup/restore/${backupName}`, {
     method: 'POST',
     headers: {
       Cookie: managerCookie,
@@ -181,7 +203,7 @@ test('restore requires the session CSRF token and invokes pg_restore', async () 
   assert.equal(withoutToken.status, 403);
   assert.equal(fs.existsSync(restoreMarker), false);
 
-  const restore = await fetch(`${baseUrl}/db-manager/restore/${backupName}`, {
+  const restore = await fetch(`${baseUrl}/backup/restore/${backupName}`, {
     method: 'POST',
     headers: {
       Cookie: managerCookie,
@@ -191,7 +213,7 @@ test('restore requires the session CSRF token and invokes pg_restore', async () 
     redirect: 'manual',
   });
   assert.equal(restore.status, 503);
-  assert.match(await restore.text(), /restauration a réussi/i);
+  assert.match(await restore.text(), /restauration a été exécutée/i);
   const restoreArgs = JSON.parse(fs.readFileSync(restoreMarker, 'utf8'));
   assert.ok(restoreArgs.includes(path.join(appDataDir, 'backups', backupName)));
 });
