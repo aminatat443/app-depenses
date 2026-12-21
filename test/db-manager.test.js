@@ -203,6 +203,8 @@ test('manager reaches the administrator interface and backup recovery while Post
   assert.match(overviewHtml, /Dépenses/);
   assert.match(overviewHtml, /Revenus mensuels/);
   assert.match(overviewHtml, /La base de données est indisponible/);
+  assert.doesNotMatch(overviewHtml, /compte administrateur n’existe pas/i);
+  assert.doesNotMatch(overviewHtml, /administrateur absent/i);
   assert.match(overviewHtml, /href="\/backup"/);
   assert.match(overviewHtml, /action="\/db-manager\/logout"/);
   assert.match(overviewHtml, new RegExp(managerCsrfToken));

@@ -736,7 +736,7 @@ app.use(async (req, res, next) => {
       return renderDatabaseManagerApplicationUnavailable(
         req,
         res,
-        'Aucun compte administrateur n’existe dans la base. Vous pouvez restaurer une sauvegarde.',
+        'Les données sont temporairement indisponibles. Vous pouvez restaurer une sauvegarde.',
       );
     }
     req.user = administrator;
