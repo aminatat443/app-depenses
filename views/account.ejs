@@ -38,6 +38,18 @@
       <button class="button button-primary" type="submit">Modifier le mot de passe</button>
     </form>
   </article>
+
+  <article class="panel-card account-settings-card">
+    <div class="panel-header">
+      <div><h2>Tester l’envoi d’e-mail</h2><p>Un message de test sera envoyé via Brevo à l’adresse indiquée.</p></div>
+    </div>
+    <% if (mailError) { %><div class="account-feedback account-feedback-error" role="alert"><%= mailError %></div><% } %>
+    <form method="POST" action="/account/test-email" class="account-form">
+      <label for="test-email">Adresse de destination</label>
+      <input id="test-email" type="email" name="test_email" value="<%= testEmail %>" maxlength="254" autocomplete="email" required />
+      <button class="button button-primary" type="submit">Envoyer un e-mail de test</button>
+    </form>
+  </article>
 </section>
 
 <%- include('partials/page-end') %>

@@ -86,6 +86,27 @@ sont configurées dans `.env`, les copies sont également envoyées vers
 Cloudflare R2 et apparaissent dans la section distante de la page Sauvegardes.
 Sans ces quatre variables, seules les copies locales sont affichées.
 
+### Sauvegardes automatiques et alerte d’expiration Render
+
+Le serveur lance le planificateur au démarrage puis toutes les 24 heures. Il
+crée une sauvegarde vérifiée et l’envoie vers Cloudflare R2 du jour J+1 au J+30
+après la création de la base. Les alertes sont envoyées à
+`aminatat1443@gmail.com` à J+28, J+29 et J+30 via l’API transactionnelle Brevo.
+La date communiquée pour cette base est le 17 décembre 2026 : configurez
+`DATABASE_CREATED_AT=2026-12-17` dans les variables du service Render.
+
+Configurez aussi dans Render :
+
+- `BREVO_API_KEY` et `BREVO_FROM_EMAIL` : clé API Brevo et expéditeur vérifié
+  dans Brevo. `BREVO_FROM_NAME` est facultative.
+- Les quatre variables Cloudflare R2 décrites ci-dessus. Elles sont
+  nécessaires pour conserver les sauvegardes hors du disque temporaire Render.
+
+Le planificateur est entièrement dans le code de l’application et ne requiert
+ni GitHub Actions ni tâche Cron Render. Il ne peut toutefois s’exécuter que
+pendant que le processus Render tourne ; si Render suspend le service, le
+planificateur reprend au prochain démarrage et crée alors la sauvegarde du jour.
+
 ## Migration initiale depuis SQLite
 
 Après avoir configuré et créé la base PostgreSQL cible, sauvegardez le fichier

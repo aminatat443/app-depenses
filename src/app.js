@@ -57,6 +57,15 @@ const {
   sortCategoriesForPresentation,
 } = require('./category-presentation');
 
+const {
+  runScheduledMaintenance,
+  startDailyMaintenanceScheduler,
+} = require('./database-lifecycle');
+const {
+  sendBrevoExpiryAlert,
+  sendBrevoTestEmail,
+} = require('./brevo-mailer');
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const execFileAsync = promisify(execFile);
@@ -467,6 +476,99 @@ const uploadBackupToR2 = async (filePath, fileName) => {
   }));
 
   return `https://${process.env.R2_BUCKET}.r2.cloudflarestorage.com/backups/${fileName}`;
+};
+
+const scheduledBackupSource = (date) => `daily-backup-${date}`;
+const hasScheduledCloudBackup = async (date) => {
+  await initialization;
+  const existing = await db.prepare(`
+    SELECT id FROM backup_runs
+    WHERE source = ? AND storage = 'cloudflare-r2' AND status = 'done'
+    LIMIT 1
+  `).get(scheduledBackupSource(date));
+  return Boolean(existing);
+};
+
+const createScheduledCloudBackup = async (date) => {
+  if (!r2Configured) {
+    throw new Error('Cloudflare R2 must be configured for scheduled backups.');
+  }
+
+  const source = scheduledBackupSource(date);
+  const existing = await db.prepare(`
+    SELECT file_name AS "fileName", metadata FROM backup_runs
+    WHERE source = ? AND status = 'done'
+    ORDER BY created_at DESC LIMIT 1
+  `).get(source);
+  const existingPath = existing && path.basename(existing.fileName) === existing.fileName
+    ? path.join(backupDir, existing.fileName)
+    : null;
+  const backup = existingPath && fs.existsSync(existingPath)
+    ? {
+      fileName: existing.fileName,
+      target: existingPath,
+      integrity: 'pg_restore --list',
+      fileSize: fs.statSync(existingPath).size,
+    }
+    : await createVerifiedBackup(source);
+  const r2Url = await uploadBackupToR2(backup.target, backup.fileName);
+  if (!r2Url) throw new Error('Cloudflare R2 did not accept the scheduled backup.');
+
+  const backupRecord = existing || await db.prepare(
+    'SELECT metadata FROM backup_runs WHERE file_name = ?',
+  ).get(backup.fileName);
+  const metadata = JSON.parse(backupRecord?.metadata || '{}');
+  await db.prepare('UPDATE backup_runs SET storage = ?, metadata = ? WHERE file_name = ?')
+    .run('cloudflare-r2', JSON.stringify({
+      ...metadata,
+      path: backup.target,
+      url: r2Url,
+      integrity: backup.integrity,
+      fileSize: backup.fileSize,
+    }), backup.fileName);
+  try {
+    fs.unlinkSync(backup.target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return { fileName: backup.fileName, url: r2Url };
+};
+
+const sentExpiryAlerts = new Set();
+const sendDatabaseExpiryAlert = async (day) => {
+  const alertKey = `${process.env.DATABASE_CREATED_AT}:${day}`;
+  if (sentExpiryAlerts.has(alertKey)) return;
+  const settingKey = `database-expiry-alert:${alertKey}`;
+  if (databaseStatus === 'available') {
+    try {
+      const sent = await db.prepare('SELECT value FROM settings WHERE key = ?').get(settingKey);
+      if (sent) {
+        sentExpiryAlerts.add(alertKey);
+        return;
+      }
+    } catch (error) {
+      databaseStatus = 'unavailable';
+      console.error('Could not read expiry alert status:', error.message);
+    }
+  }
+  await sendBrevoExpiryAlert({
+    apiKey: process.env.BREVO_API_KEY,
+    from: process.env.BREVO_FROM_EMAIL,
+    fromName: process.env.BREVO_FROM_NAME || 'Gestion des dépenses',
+    createdAt: process.env.DATABASE_CREATED_AT,
+    day,
+  });
+  sentExpiryAlerts.add(alertKey);
+  if (databaseStatus === 'available') {
+    try {
+      await db.prepare(`
+        INSERT INTO settings (key, value) VALUES (?, ?)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+      `).run(settingKey, new Date().toISOString());
+    } catch (error) {
+      console.error('Could not persist expiry alert status:', error.message);
+    }
+  }
 };
 
 const listR2Backups = async () => {
@@ -880,12 +982,47 @@ app.get('/account', (req, res) => {
     email: req.user.email,
     emailError: null,
     passwordError: null,
+    mailError: null,
+    testEmail: req.user.email,
     notice: req.query.updated === 'email'
       ? 'Adresse e-mail mise à jour.'
       : req.query.updated === 'password'
         ? 'Mot de passe modifié. Les autres sessions ont été déconnectées.'
+        : req.query.mailTest === 'sent'
+          ? 'E-mail de test envoyé.'
         : null,
   });
+});
+
+app.post('/account/test-email', async (req, res) => {
+  const testEmail = String(req.body.test_email || '').trim().toLowerCase();
+  const renderError = (message, status = 400) => res.status(status).render('account', {
+    email: req.user.email,
+    emailError: null,
+    passwordError: null,
+    mailError: message,
+    testEmail,
+    notice: null,
+  });
+  if (testEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail)) {
+    return renderError('Saisissez une adresse e-mail valide.');
+  }
+  if (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL) {
+    return renderError('Configurez BREVO_API_KEY et BREVO_FROM_EMAIL dans Render avant le test.', 503);
+  }
+
+  try {
+    await sendBrevoTestEmail({
+      apiKey: process.env.BREVO_API_KEY,
+      from: process.env.BREVO_FROM_EMAIL,
+      fromName: process.env.BREVO_FROM_NAME || 'Gestion des dépenses',
+      to: testEmail,
+    });
+  } catch (error) {
+    console.error('Brevo test email failed:', error.message);
+    return renderError('Brevo n’a pas pu envoyer le message. Vérifiez la clé API et l’expéditeur.', 502);
+  }
+  return res.redirect('/account?mailTest=sent');
 });
 
 app.post('/account/email', async (req, res) => {
@@ -895,6 +1032,8 @@ app.post('/account/email', async (req, res) => {
     email,
     emailError: message,
     passwordError: null,
+    mailError: null,
+    testEmail: req.user.email,
     notice: null,
   });
 
@@ -937,6 +1076,8 @@ app.post('/account/password', async (req, res) => {
     email,
     emailError: null,
     passwordError: message,
+    mailError: null,
+    testEmail: email,
     notice: null,
   });
 
@@ -3258,6 +3399,21 @@ if (require.main === module) {
   });
   initialization.catch((error) => {
     console.error('PostgreSQL initialization failed:', error.message);
+  });
+  startDailyMaintenanceScheduler({
+    run: () => runScheduledMaintenance({
+      createdAt: process.env.DATABASE_CREATED_AT,
+      now: new Date(),
+      hasCloudBackup: hasScheduledCloudBackup,
+      createCloudBackup: createScheduledCloudBackup,
+      sendExpiryAlert: sendDatabaseExpiryAlert,
+    }),
+    onError: (error) => {
+      const details = error instanceof AggregateError
+        ? error.errors.map((failure) => failure.message).join(' | ')
+        : error.message;
+      console.error('Scheduled database maintenance failed:', details);
+    },
   });
 }
 

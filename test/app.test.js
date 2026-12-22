@@ -422,6 +422,8 @@ test('administrator can change email and password after reauthentication', async
     assert.match(html, /Compte administrateur/);
     assert.match(html, /name="new_password"/);
     assert.match(html, /name="email"/);
+    assert.match(html, /id="test-email"/);
+    assert.match(html, /action="\/account\/test-email"/);
 
     const invalidEmail = await authedFetch(`${baseUrl}/account/email`, {
       method: 'POST',
@@ -430,6 +432,25 @@ test('administrator can change email and password after reauthentication', async
     });
     assert.equal(invalidEmail.status, 400);
     assert.match(await invalidEmail.text(), /adresse e-mail valide/i);
+
+    const savedBrevoApiKey = process.env.BREVO_API_KEY;
+    const savedBrevoFromEmail = process.env.BREVO_FROM_EMAIL;
+    delete process.env.BREVO_API_KEY;
+    delete process.env.BREVO_FROM_EMAIL;
+    try {
+      const missingBrevoConfig = await authedFetch(`${baseUrl}/account/test-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ test_email: 'test@example.com' }),
+      });
+      assert.equal(missingBrevoConfig.status, 503);
+      assert.match(await missingBrevoConfig.text(), /BREVO_API_KEY et BREVO_FROM_EMAIL/);
+    } finally {
+      if (savedBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
+      else process.env.BREVO_API_KEY = savedBrevoApiKey;
+      if (savedBrevoFromEmail === undefined) delete process.env.BREVO_FROM_EMAIL;
+      else process.env.BREVO_FROM_EMAIL = savedBrevoFromEmail;
+    }
 
     const emailUpdate = await authedFetch(`${baseUrl}/account/email`, {
       method: 'POST',
